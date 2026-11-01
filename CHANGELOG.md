@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0
 
 **`startCommand` detaches a command the package does not own.** A tool like `ipatool` never exposes
 a URL, picks its own filenames and streams its own bytes, so `startDownload` could not carry it.
