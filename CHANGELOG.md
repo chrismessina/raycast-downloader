@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+**`startCommand` detaches a command the package does not own.** A tool like `ipatool` never exposes
+a URL, picks its own filenames and streams its own bytes, so `startDownload` could not carry it.
+`startCommand({ argv, progress, cleanupOnFailure, … })` runs it in the same detached runner and
+returns the same ticket, so `watchStatus`, `killDownload`, `reconcile`, leases and
+`reconcileHistory` work on it unchanged. Success is the exit code. Progress comes from file sizes
+(`watchFiles`) or stdout lines (`stdoutPattern`). stdout and stderr are captured to capped files
+named on the status. Cleanup runs only on failure or cancel, and only after the command has exited.
+If the runner is killed alone, the command it started is stopped by the next `killDownload` or
+`reconcile`, and a retry under that id is refused until then. `stallSeconds` restarts its clock when
+the machine wakes from sleep. See the README section "Foreign commands".
+
+**Breaking: `DownloadStatus` is now `CurlStatus | CommandStatus`.** A command status
+(`schema: 2`, `transport: "command"`) has no `partPath`, and an `outputPath` only when one was
+resolved, so code that reads `status.outputPath` as a `string` must narrow first:
+`if (status.transport !== "command") …`, or `isCommandStatus(status)`. `DownloadRecord.outputPath`
+is optional for the same reason. The type change needs no runtime change in an extension that
+never calls `startCommand`: no command status is ever written to its status directory. (The
+reused-id fix below is a runtime change for every `startDownload` consumer.) `^0.2.x` does not match
+0.3.0, so nothing upgrades on its own.
+
+**`clearStatus` also removes a command's captured logs**, and so does `pruneStatuses`.
+
+**A retry under a reused id no longer marks a different path's partial unsafe.** `startDownload`
+carried a previous attempt's `partialUnsafe` onto the new destination whatever its path, so a
+retry that wrote somewhere else discarded a partial that would have resumed. It now carries the
+flag only when the previous status names the same `.part`.
+
+Consumer notice, as in 0.2.1: the runner and the package must come from the same release. An
+extension that commits a copy of the runner must re-copy it with this upgrade. A 0.2.x runner
+cannot run a command payload.
+
 ## 0.2.1
 
 **A 202 to a resumed download keeps the partial.** 0.2.0 treated any non-206 2xx answer to

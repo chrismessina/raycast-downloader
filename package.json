@@ -36,6 +36,10 @@
     "./curl": {
       "types": "./dist/curl.d.ts",
       "default": "./dist/curl.js"
+    },
+    "./command": {
+      "types": "./dist/command.d.ts",
+      "default": "./dist/command.js"
     }
   },
   "typesVersions": {
@@ -60,6 +64,9 @@
       ],
       "curl": [
         "dist/curl.d.ts"
+      ],
+      "command": [
+        "dist/command.d.ts"
       ]
     }
   },

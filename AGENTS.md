@@ -48,16 +48,30 @@ through a lock.
 | File | Layer | Role |
 |---|---|---|
 | `src/status.ts` | A | status files on disk, liveness, leases, `watchStatus` polling |
-| `src/detach.ts` | A | `startDownload` / `killDownload` / `reconcile`; spawns the runner |
+| `src/detach.ts` | A | `startDownload` / `killDownload` / `reconcile`; `launchRunner` spawns the runner |
+| `src/command.ts` | A | `startCommand`: option validation, the command payload and its status seed |
 | `src/curl.ts` | A | curl config building + meter/write-out parsing |
-| `src/runner.ts` | A | the detached child. Runs outside the Raycast host |
+| `src/runner.ts` | A | the detached child. Runs outside the Raycast host; a `kind: "command"` payload goes to `command-runner.ts` |
+| `src/command-runner.ts` | A | runs a foreign command in the runner: file/stdout progress, capped logs, watchdogs, cleanup |
+| `src/command-files.ts` | A | prefix + suffix file matching and process-group liveness, shared by runner and host |
+| `src/notify.ts` | A | the runner's finish notification, for both transports |
 | `src/paths.ts` | B | `expandHome`, `isContained`, `resolveDirectory`, `uniquePath`, … |
 | `src/errors.ts` `src/progress.ts` `src/history.ts` | B | errors, formatting, history records |
 | `src/lock.ts` | — | cross-process file lock, used by both layers |
 
-Layer A is for extensions that download from a URL. **Layer B must stay usable on its own** —
-a tool that owns its transport (`ipatool`: no URL, picks its own path, emits no progress)
-consumes B without being forced through a URL-shaped API. Don't make B depend on A.
+Layer A detaches work: `startDownload` for a URL, `startCommand` for a tool that owns its own
+transport (`ipatool`: no URL, picks its own path, emits no progress). **Layer B must stay usable on
+its own**: a caller that only wants paths, errors or history takes them without the process
+machinery. Don't make B depend on A.
+
+`DownloadStatus` is `CurlStatus | CommandStatus`. Anything that reads `partPath`, `outputPath` or
+`partialUnsafe` narrows with `isCommandStatus` first: a command status has no partial, and its
+cleanup is the caller's `cleanupOnFailure`. The runner runs it after the command it spawned has
+exited (descendants are not tracked). If the runner died first, `killDownload` and `reconcile` stop
+the orphaned command (by `(commandPid, commandStartedAtMs)`, through `commandAlive`; never a bare
+pid), then run it only if the whole group is gone, and skip it otherwise. Until one of them has,
+`startCommand` refuses a retry under that id. Host cleanup happens BEFORE the terminal write, because
+the terminal state is what lets `startCommand` admit a retry under the same id and prefix.
 
 ## Invariants
 
@@ -67,25 +81,33 @@ consumes B without being forced through a URL-shaped API. Don't make B depend on
   export `formatBytes`/`formatSpeed`, and that is *still* not a reason to depend on it. The
   duplication is the deliberate trade: fifteen lines of arithmetic beats coupling the runner to
   another package. Leave it.
-- **`src/runner.ts` must not import `@raycast/api`.** It runs outside the host. Anything it
+- **`src/runner.ts` must not import `@raycast/api`**, and neither may anything it imports
+  (`command-runner.ts`, `command-files.ts`, `notify.ts`). It runs outside the host. Anything it
   imports gets inlined by the bundler, so its import graph stays `node:*` + local modules.
 - **`@raycast/api` is always lazily `require`d**, never a top-level import — the runner and the
   tests run outside Raycast.
-- **Process identity is `(pid, startedAtMs)`, never a bare pid** (`src/status.ts:247-250`, matched
+- **Process identity is `(pid, startedAtMs)`, never a bare pid** (`src/status.ts:393-396`, matched
   within a 2s tolerance). pids recycle; `kill(-pid)` on a bare pid can take out an unrelated
   process group. Note `startedAt` is a different field — the download's start, not the process's.
 - **Credentials never touch argv or disk.** The URL and the caller's headers (a signed URL, an
   `Authorization: Bearer` token) travel through pipes only: `startDownload` writes the payload to
-  the runner's stdin (`src/detach.ts:326`), the runner reads it to EOF (`src/runner.ts:111`), and
-  curl is spawned as `curl -K -` with its config on stdin (`src/runner.ts:387`). `ps` is
+  the runner's stdin (`src/detach.ts:429`), the runner reads it to EOF (`src/runner.ts:114`), and
+  curl is spawned as `curl -K -` with its config on stdin (`src/runner.ts:397`). `ps` is
   world-readable, and a file outlives a process killed before it can unlink it. That is why
   0.2.1 retired the old `<id>.payload.json` and `<part>.curlrc` files. Do not reintroduce a
   file for either, not even a `0600` one: `test/secrets-off-disk.test.mjs` SIGKILLs a runner
   mid-window and scans for the secret.
 - **Bytes land in `<outputPath>.part`, renamed only after size verification.** A truncated file
-  must never look like a successful one.
+  must never look like a successful one. (`startDownload` only. A foreign command writes its own
+  files, and its success signal is its exit code; the package claims nothing more.)
 - **No breaking API changes.** Do not remove or rename an export or change a signature;
-  additive optional params only. `raycast-fathom` consumes this today.
+  additive optional params only. `raycast-fathom`, `raycast-fetch` and `raycast-mercury` consume
+  this today. **One sanctioned exception, 0.3.0** (chosen 2026-10-13 after a Codex review):
+  `DownloadStatus` became `CurlStatus | CommandStatus`, and `DownloadRecord.outputPath` became
+  optional, because a command status has no partial and may have no output path, and an empty-string
+  sentinel would have reached `claimPath("")` (a `.claim` in the cwd) and the abandonment messages.
+  The three consumers stay on `^0.2.x` until each opts in. Do not take this as precedent: the next
+  break needs its own decision.
 - **A documented security property with no mechanism is a defect, not a docs nit.** (History
   claimed signed URLs were never persisted; nothing enforced it. Now `urlPolicy` does.) **The
   mirror of that is equally a defect: a responsibility the caller really has that nothing tells

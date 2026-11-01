@@ -18,7 +18,11 @@ import { withFileLock } from "./lock";
 export interface DownloadRecord<M = unknown> {
   id: string;
   filename: string;
-  outputPath: string;
+  /**
+   * Where the file is. Absent for a `startCommand` download whose output was
+   * never resolved: the command chose the name, and nothing told the package.
+   */
+  outputPath?: string;
   status: "completed" | "failed" | "cancelled";
   /**
    * Source URL, when it is safe to persist.
@@ -212,7 +216,7 @@ export async function reconcileHistory<M = unknown>(
       finished.map((s) => ({
         id: s.id,
         filename: s.filename,
-        outputPath: s.outputPath,
+        ...(s.outputPath !== undefined ? { outputPath: s.outputPath } : {}),
         status:
           s.state === "completed"
             ? ("completed" as const)
@@ -289,7 +293,8 @@ export interface ReconcilableStatus {
   pid?: number;
   state: string;
   filename: string;
-  outputPath: string;
+  /** Absent on a `startCommand` status whose output was not resolved. */
+  outputPath?: string;
   bytesDownloaded: number;
   startedAt: number;
   heartbeatAt: number;

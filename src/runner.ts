@@ -15,7 +15,7 @@
  * a pipe. curl's config is handed over the same way, for the same reason.
  */
 
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -44,9 +44,12 @@ import {
   urlFingerprint,
   writePartialState,
 } from "./partial";
-import { isTerminal, processStartTimeMs, writeStatus, type DownloadStatus } from "./status";
+import { runCommand, type CommandRunnerPayload } from "./command-runner";
+import { notify, type NotifyOption } from "./notify";
+import { isTerminal, processStartTimeMs, writeStatus, type CurlStatus } from "./status";
 
 interface RunnerPayload {
+  kind?: "curl";
   id: string;
   url: string;
   outputPath: string;
@@ -98,7 +101,7 @@ interface RunnerPayload {
    *     detect the failure nor fall back to osascript. Defaulting to it would
    *     trade a wrong icon for no notification at all.
    */
-  notifyOnFinish?: { title: string; enabled: boolean; raycastDeeplink?: boolean };
+  notifyOnFinish?: NotifyOption;
 }
 
 const HEARTBEAT_MS = 500;
@@ -106,12 +109,19 @@ const HEARTBEAT_MS = 500;
 function main(): void {
   // Blocks until `startDownload` closes the pipe. Nothing to report a bad
   // payload to: without it there is no id, so no status file to write.
-  let payload: RunnerPayload;
+  let parsed: RunnerPayload | CommandRunnerPayload;
   try {
-    payload = JSON.parse(readFileSync(0, "utf8")) as RunnerPayload;
+    parsed = JSON.parse(readFileSync(0, "utf8")) as RunnerPayload | CommandRunnerPayload;
   } catch {
     process.exit(2);
   }
+
+  // One runner file for both transports, so a consumer copies one asset.
+  if (parsed.kind === "command") {
+    runCommand(parsed);
+    return;
+  }
+  const payload: RunnerPayload = parsed;
 
   const startedAt = Date.now();
   // The OS process creation time, NOT the time JavaScript got here.
@@ -123,7 +133,7 @@ function main(): void {
   // returned false while bytes were still arriving, and the download was
   // reconciled as abandoned mid-transfer. Read the value the checkers read.
   const startedAtMs = processStartTimeMs(process.pid) ?? startedAt;
-  let status: DownloadStatus = {
+  let status: CurlStatus = {
     schema: 1,
     id: payload.id,
     pid: process.pid,
@@ -139,7 +149,7 @@ function main(): void {
     meta: payload.meta,
   };
 
-  const persist = (next: Partial<DownloadStatus>): void => {
+  const persist = (next: Partial<CurlStatus>): void => {
     status = { ...status, ...next, heartbeatAt: Date.now() };
     try {
       writeStatus(status, payload.statusDir);
@@ -596,7 +606,7 @@ function main(): void {
       // Cancellation is deliberately silent: the user performed it, so telling
       // them it happened is noise. A genuine failure is the opposite — with the
       // window closed, this notification is the only way they learn about it.
-      if (!cancelled) notify(payload, "Download Failed", `${payload.filename} — ${error.message}`);
+      if (!cancelled) notify(payload.notifyOnFinish, "Download Failed", `${payload.filename} — ${error.message}`);
       process.exit(1);
       return;
     }
@@ -691,7 +701,7 @@ function main(): void {
     persist({ state: "completed", finishedAt: Date.now(), bytesDownloaded: finalBytes, speedBytesPerSec: undefined, etaSeconds: undefined });
     // After the status write: a watching window should update immediately, and
     // a notification that hangs must not delay it.
-    notify(payload, "Download Complete", payload.filename);
+    notify(payload.notifyOnFinish, "Download Complete", payload.filename);
     process.exit(0);
   });
 }
@@ -726,70 +736,6 @@ function safeSize(path: string): number {
     return statSync(path).size;
   } catch {
     return 0;
-  }
-}
-
-/**
- * Post a desktop notification, if the caller asked for one.
- *
- * Entirely best-effort and deliberately fire-and-forget: this runs at the very
- * end of a download, and a notification that fails must never turn a completed
- * transfer into a reported failure. Every error path here is swallowed.
- *
- * Values are passed as ARGUMENTS to osascript rather than interpolated into the
- * script text. Meeting titles are user data and routinely contain quotes and
- * backslashes; splicing them into AppleScript source would mean a title like
- * `Q3 "review"` either breaks the script or executes as code.
- */
-function notify(payload: RunnerPayload, subtitle: string, message: string): void {
-  const notifyOption = payload.notifyOnFinish;
-  if (!notifyOption?.enabled) return;
-
-  try {
-    if (process.platform === "darwin") {
-      if (notifyOption.raycastDeeplink) {
-        // Opt-in only — see the option's docs for why this cannot be the
-        // default or a fallback target.
-        const args = encodeURIComponent(JSON.stringify({ title: `${subtitle}: ${message}` }));
-        execFileSync(
-          "open",
-          ["-g", `raycast://extensions/maxnyby/raycast-notification/index?launchType=background&arguments=${args}`],
-          { stdio: "ignore", timeout: 5000 },
-        );
-        return;
-      }
-
-      execFileSync(
-        "osascript",
-        [
-          "-e",
-          "on run {t, s, m}\ndisplay notification m with title t subtitle s\nend run",
-          notifyOption.title,
-          subtitle,
-          message,
-        ],
-        { stdio: "ignore", timeout: 5000 },
-      );
-      return;
-    }
-
-    if (process.platform === "win32") {
-      // PowerShell's balloon API needs no extra install, unlike toast modules.
-      const script =
-        "[reflection.assembly]::LoadWithPartialName('System.Windows.Forms')>$null;" +
-        "$n=New-Object System.Windows.Forms.NotifyIcon;" +
-        "$n.Icon=[System.Drawing.SystemIcons]::Information;$n.Visible=$true;" +
-        "$n.ShowBalloonTip(5000,$env:NOTIFY_TITLE,$env:NOTIFY_TEXT,'Info');Start-Sleep -Seconds 5";
-      execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], {
-        stdio: "ignore",
-        timeout: 10000,
-        // Via env, for the same injection reason as the AppleScript arguments.
-        env: { ...process.env, NOTIFY_TITLE: `${notifyOption.title} — ${subtitle}`, NOTIFY_TEXT: message },
-      });
-    }
-  } catch {
-    // A missing osascript, a suppressed notification, a timeout — none of it
-    // says anything about whether the download succeeded.
   }
 }
 

@@ -14,18 +14,20 @@
  *
  * Two layers, deliberately independent:
  *
- *   Layer A (transport) — status/detach/curl. For extensions downloading from a
- *     URL. Not usable by tools that own their own transport (e.g. `ipatool`,
- *     which never exposes a URL, picks its own output path, and emits no
- *     progress); those consume Layer B only.
+ *   Layer A (transport) — status/detach/curl/command. `startDownload` is for
+ *     extensions downloading from a URL. `startCommand` detaches a tool that
+ *     owns its own transport (e.g. `ipatool`, which never exposes a URL, picks
+ *     its own output path, and emits no progress) and reports it through the
+ *     same status files.
  *
  *   Layer B (everything else) — paths/errors/progress/history. Useful to any
  *     extension that puts a file on disk, however it got the bytes.
  *
  * Scope of the guarantee: this survives Raycast dismissal. It does NOT survive
  * machine sleep, power loss, or unattended network drops without user action.
- * Partial files are retained so an interrupted transfer can resume via HTTP
- * Range rather than starting over.
+ * For `startDownload`, partial files are retained so an interrupted transfer
+ * can resume via HTTP Range rather than starting over. `startCommand` makes no
+ * resume claim: that is the command's own business.
  *
  * Zero runtime dependencies. `@raycast/api` is a peer.
  *
@@ -96,7 +98,12 @@ export {
   releaseLease,
   statusLockPath,
   withStatusLock,
+  isCommandStatus,
+  commandLogPaths,
   type DownloadStatus,
+  type CurlStatus,
+  type CommandStatus,
+  type StatusBase,
   type DownloadState,
   type StatusWatcher,
   type WatchOptions,
@@ -112,6 +119,10 @@ export {
   type DownloadTicket,
   type KillOptions,
 } from "./detach";
+
+export { startCommand, type StartCommandOptions } from "./command";
+export type { CommandProgress } from "./command-runner";
+export type { FileMatch } from "./command-files";
 
 export {
   hasCurl,

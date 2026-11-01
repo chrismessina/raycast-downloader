@@ -36,16 +36,22 @@ import {
 } from "./partial";
 import {
   assertSafeId,
+  commandAlive,
   isAlive,
+  isCommandStatus,
   isTerminal,
   processStartTimeMs,
   readStatus,
   statusDir as defaultStatusDir,
   withStatusLock,
   writeStatus,
+  type CommandStatus,
+  type CurlStatus,
   type DownloadState,
   type DownloadStatus,
+  type StatusBase,
 } from "./status";
+import { groupAlive, removeMatches } from "./command-files";
 
 export interface StartDownloadOptions {
   /** Stable identifier. Defaults to a random UUID. Reuse it to resume. */
@@ -222,20 +228,7 @@ export async function startDownload(options: StartDownloadOptions): Promise<Down
 
   const filename = options.filename ?? outputPath.split("/").pop() ?? "download";
   const partPath = `${outputPath}.part`;
-  const runner = runnerOverride ?? runnerPath();
-
-  if (!existsSync(runner)) {
-    // Name every location searched. The previous message gave only one path,
-    // which made a bundling problem look like a missing file.
-    throw new DownloadError(
-      "validation",
-      `Download runner not found. Looked in:\n${runnerSearchPaths()
-        .map((p) => `  - ${p}`)
-        .join("\n")}\n` +
-        `If this extension is bundled, copy the package's dist/runner.bundle.js next to the bundle, ` +
-        `or set RAYCAST_DOWNLOADER_RUNNER to its path.`,
-    );
-  }
+  const runner = existingRunner(runnerOverride);
 
   // Claim the PATH before anything is written to it, and before the runner that
   // will write to it is spawned.
@@ -268,7 +261,15 @@ export async function startDownload(options: StartDownloadOptions): Promise<Down
   // and nowhere else. Carry that forward to the file itself, so the runner —
   // which reads the path, not the id — refuses to resume onto it. Id-addressed,
   // not a scan: this is the status for the id the caller handed us.
-  if (readStatus(id, statusDir)?.partialUnsafe) markPartialUnsafe(partPath);
+  //
+  // Only when that status describes THIS path. An id is reusable, and a retry
+  // may write somewhere else; the flag says nothing about bytes at a path the
+  // old attempt never touched, and marking them unsafe throws away a partial
+  // that would have resumed.
+  const previous = readStatus(id, statusDir);
+  if (previous && !isCommandStatus(previous) && previous.partialUnsafe && previous.partPath === partPath) {
+    markPartialUnsafe(partPath);
+  }
 
   // Fail here rather than minutes later inside the runner: a missing binary is a
   // prerequisite the user can fix, not a transport error.
@@ -304,42 +305,11 @@ export async function startDownload(options: StartDownloadOptions): Promise<Down
     notifyOnFinish,
   });
 
-  const child = spawn(process.execPath, [runner], {
-    // POSIX: makes the child a process-group leader so `kill(-pid)` reaches
-    // curl too, and detaches it from the parent's session so it survives the
-    // command being unloaded.
-    //
-    // Windows: `detached` instead means "open a new console window", which
-    // would flash a black box at the user. `unref()` alone is what lets the
-    // child outlive the parent there, and `taskkill /T` handles the tree.
-    detached: process.platform !== "win32",
-    stdio: ["pipe", "ignore", "ignore"],
-    windowsHide: true,
-  });
-  // `end` closes the pipe, which is how the runner knows it has the whole thing.
-  // Settles once the last byte is in the kernel's pipe buffer, where it survives
-  // this command exiting. A payload bigger than that buffer is only partly there
-  // until the runner reads, so `startDownload` must not return before this: a
-  // command unloaded with the tail still in Node's memory hands the runner half
-  // a JSON document. A runner that dies first closes the pipe (EPIPE), which
-  // settles it too; that runner reports through its status, or the spawn `error`
-  // handler below does.
-  const delivered = new Promise<void>((resolve) => {
-    if (!child.stdin) return resolve();
-    child.stdin.once("finish", resolve);
-    child.stdin.once("error", () => resolve());
-    child.once("exit", () => resolve());
-    child.once("error", () => resolve());
-  });
-  child.stdin?.end(payload);
-  child.unref();
-
-  // One shape for both statuses this function may write: the spawn-failure
-  // below and the start-up seed further down. They differ in three fields and
-  // agreed on a dozen, and a field added to `DownloadStatus` must not have to
-  // be remembered twice — the half that gets forgotten is the failure path,
-  // which nothing routinely exercises.
-  const statusFor = (forPid: number, state: DownloadState, extra: Partial<DownloadStatus> = {}): DownloadStatus => {
+  // One shape for both statuses `launchRunner` may write: the spawn failure and
+  // the start-up seed. They differ in three fields and agreed on a dozen, and a
+  // field added to `CurlStatus` must not have to be remembered twice — the half
+  // that gets forgotten is the failure path, which nothing routinely exercises.
+  const statusFor = (forPid: number, state: DownloadState, extra: StatusExtra = {}): CurlStatus => {
     const now = Date.now();
     return {
       schema: 1,
@@ -359,6 +329,107 @@ export async function startDownload(options: StartDownloadOptions): Promise<Down
     };
   };
 
+  return launchRunner({
+    id,
+    statusDir,
+    runner,
+    payload,
+    statusFor,
+    // The runner never ran, so nothing else will ever release this path. By
+    // token, because this can fire AFTER `startDownload` threw: the caller may
+    // already have retried and taken a new claim, and releasing that one would
+    // hand the path to a third attempt mid-transfer.
+    onSpawnFailed: () => releasePartialClaim(partPath, claimToken),
+    // Hand the claim to the process that will actually hold it. Taken under
+    // this command's identity because the claim has to exist BEFORE the spawn,
+    // but this command exits in seconds and the runner runs for minutes — a
+    // claim pointing at a dead parent reads as abandoned while the download is
+    // live.
+    onSpawned: (pid) =>
+      updatePartialClaim(partPath, { pid, startedAtMs: processStartTimeMs(pid) ?? Date.now(), id, token: claimToken }),
+  });
+}
+
+/** What a launcher-written status adds to the seed: a failure, when there was one. */
+type StatusExtra = Pick<StatusBase, "finishedAt" | "error">;
+
+/**
+ * The runner to spawn, or a `validation` error naming every place searched.
+ *
+ * @internal Shared by `startDownload` and `startCommand`.
+ */
+export function existingRunner(override?: string): string {
+  const runner = override ?? runnerPath();
+  if (!existsSync(runner)) {
+    // Name every location searched. The previous message gave only one path,
+    // which made a bundling problem look like a missing file.
+    throw new DownloadError(
+      "validation",
+      `Download runner not found. Looked in:\n${runnerSearchPaths()
+        .map((p) => `  - ${p}`)
+        .join("\n")}\n` +
+        `If this extension is bundled, copy the package's dist/runner.bundle.js next to the bundle, ` +
+        `or set RAYCAST_DOWNLOADER_RUNNER to its path.`,
+    );
+  }
+  return runner;
+}
+
+/** @internal */
+export interface RunnerLaunch {
+  id: string;
+  statusDir: string;
+  runner: string;
+  /** The runner's payload JSON. Delivered on stdin, never argv or a file. */
+  payload: string;
+  /** The status to write on this attempt's behalf: a spawn failure, or the seed. */
+  statusFor: (pid: number, state: DownloadState, extra?: StatusExtra) => DownloadStatus;
+  /** The runner could not be started. May fire after `launchRunner` has thrown. */
+  onSpawnFailed?: () => void;
+  /** The runner has a pid. */
+  onSpawned?: (pid: number) => void;
+}
+
+/**
+ * Spawn the detached runner, deliver its payload, and wait for its first
+ * status. Resolves once there is a status file to watch.
+ *
+ * @internal Shared by `startDownload` and `startCommand`, which differ only in
+ * the payload and the status shape. Everything here is about the process.
+ */
+export async function launchRunner(launch: RunnerLaunch): Promise<DownloadTicket> {
+  const { id, statusDir, runner, payload, statusFor, onSpawnFailed, onSpawned } = launch;
+
+  const child = spawn(process.execPath, [runner], {
+    // POSIX: makes the child a process-group leader so `kill(-pid)` reaches
+    // curl too, and detaches it from the parent's session so it survives the
+    // command being unloaded.
+    //
+    // Windows: `detached` instead means "open a new console window", which
+    // would flash a black box at the user. `unref()` alone is what lets the
+    // child outlive the parent there, and `taskkill /T` handles the tree.
+    detached: process.platform !== "win32",
+    stdio: ["pipe", "ignore", "ignore"],
+    windowsHide: true,
+  });
+  // `end` closes the pipe, which is how the runner knows it has the whole thing.
+  // Settles once the last byte is in the kernel's pipe buffer, where it survives
+  // this command exiting. A payload bigger than that buffer is only partly there
+  // until the runner reads, so the launcher must not return before this: a
+  // command unloaded with the tail still in Node's memory hands the runner half
+  // a JSON document. A runner that dies first closes the pipe (EPIPE), which
+  // settles it too; that runner reports through its status, or the spawn `error`
+  // handler below does.
+  const delivered = new Promise<void>((resolve) => {
+    if (!child.stdin) return resolve();
+    child.stdin.once("finish", resolve);
+    child.stdin.once("error", () => resolve());
+    child.once("exit", () => resolve());
+    child.once("error", () => resolve());
+  });
+  child.stdin?.end(payload);
+  child.unref();
+
   // Attached BEFORE `child.pid` is inspected, which is the whole point.
   //
   // `spawn` reports ENOENT, EACCES and EMFILE ASYNCHRONOUSLY, on the child's
@@ -377,11 +448,7 @@ export async function startDownload(options: StartDownloadOptions): Promise<Down
   let spawnFailed = false;
   child.on("error", (error: Error) => {
     spawnFailed = true;
-    // The runner never ran, so nothing else will ever release this path. By
-    // token, because this handler fires AFTER `startDownload` threw: the caller
-    // may already have retried and taken a new claim, and releasing that one
-    // would hand the path to a third attempt mid-transfer.
-    releasePartialClaim(partPath, claimToken);
+    onSpawnFailed?.();
     const failedPid = child.pid;
     if (failedPid === undefined) return;
     try {
@@ -403,27 +470,23 @@ export async function startDownload(options: StartDownloadOptions): Promise<Down
 
   const pid = child.pid;
   if (pid === undefined) {
-    releasePartialClaim(partPath, claimToken);
+    onSpawnFailed?.();
     throw new DownloadError("unknown", "Could not start the download process.");
   }
 
-  // Hand the claim to the process that will actually hold it. Taken under this
-  // command's identity because the claim has to exist BEFORE the spawn, but
-  // this command exits in seconds and the runner runs for minutes — a claim
-  // pointing at a dead parent reads as abandoned while the download is live.
-  updatePartialClaim(partPath, { pid, startedAtMs: processStartTimeMs(pid) ?? Date.now(), id, token: claimToken });
+  onSpawned?.(pid);
 
   // Wait briefly for THIS attempt's first status write, so callers can watch a
   // file that already exists rather than racing it.
   //
   // Gated on the spawned pid, which is the whole point. Ids are reusable — that
   // is how a retry works — so on a retry the previous attempt's terminal status
-  // is still sitting on disk when we get here. Accepting it meant
-  // `startDownload` resolved immediately, and a watcher attached the moment it
-  // resolved read the OLD failure and settled on it: the user pressed Retry and
-  // was told, instantly, that it had failed again. The runner writes its own
-  // pid into its first status, so requiring the pid to match is a precise test
-  // for "this attempt, not the last one".
+  // is still sitting on disk when we get here. Accepting it meant the launcher
+  // resolved immediately, and a watcher attached the moment it resolved read
+  // the OLD failure and settled on it: the user pressed Retry and was told,
+  // instantly, that it had failed again. The runner writes its own pid into its
+  // first status, so requiring the pid to match is a precise test for "this
+  // attempt, not the last one".
   await delivered;
   const seeded = await waitForStatus(id, statusDir, 3000, pid);
   // `spawnFailed` is checked because the seed would otherwise overwrite the
@@ -489,15 +552,17 @@ export async function killDownload(
   // Identity check, not merely liveness.
   if (!isAlive(status)) {
     // Already gone: record the outcome so the UI stops showing it as running.
-    if (!isTerminal(status.state)) {
+    // And release what it was holding. A runner that died without running its
+    // signal handler — SIGKILL, or `taskkill /T`, which delivers nothing
+    // catchable — leaves its claim behind, and the next attempt would have to
+    // wait for the staleness check to find a dead owner. Released BEFORE the
+    // terminal write, like the runner does: the terminal state is what frees
+    // the id for a retry, and a retry's files share this attempt's prefix.
+    const settling = !isTerminal(status.state);
+    releaseAbandoned(status, settling);
+    if (settling) {
       writeStatus({ ...status, state: "cancelled", finishedAt: Date.now() }, statusDir);
     }
-    // And release the path it was holding. A runner that died without running
-    // its signal handler — SIGKILL, or `taskkill /T`, which delivers nothing
-    // catchable — leaves its claim behind, and the next attempt would have to
-    // wait for the staleness check to find a dead owner. `force`, because the
-    // holder is provably gone and this process never had its token.
-    releasePartialClaim(status.partPath, undefined, true);
     return false;
   }
 
@@ -544,6 +609,9 @@ export async function killDownload(
     terminateTree(after.pid, "SIGKILL");
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
+  // A command's cleanup below deletes its partials, and a child still dying
+  // would recreate one. SIGKILL is not instant across a group.
+  if (isCommandStatus(status)) await waitForGroupExit(status.pid, 1000);
 
   // Make sure a terminal state actually got recorded.
   //
@@ -563,13 +631,64 @@ export async function killDownload(
     !isTerminal(settled.state) &&
     !isAlive(settled)
   ) {
+    // Same reasoning, and the same order, as above: the runner was terminated
+    // without ever reaching its own cleanup — always on Windows, and on POSIX
+    // when it ignored SIGTERM past the grace period.
+    releaseAbandoned(settled, true);
     writeStatus({ ...settled, state: "cancelled", finishedAt: Date.now() }, statusDir);
-    // Same reasoning as above: this is the Windows path, where the runner is
-    // terminated without ever reaching its own cleanup.
-    releasePartialClaim(status.partPath, undefined, true);
   }
 
   return true;
+}
+
+/**
+ * Release what a runner that died without cleaning up was holding.
+ *
+ * Curl: the claim on its `.part`. `force`, because the holder is provably gone
+ * and this process never had its token. The partial itself stays: it is what
+ * a resume continues from.
+ *
+ * Command: the caller's `cleanupOnFailure` files, when `settling` — this call
+ * is the one recording the attempt's end, so nothing else will delete them. A
+ * status already terminal was settled by its runner, which ran the cleanup, or
+ * completed, where the files are the result. Only once the whole process group
+ * is gone: a command still running recreates whatever is deleted under it.
+ */
+function releaseAbandoned(status: DownloadStatus, settling: boolean): void {
+  if (!isCommandStatus(status)) {
+    releasePartialClaim(status.partPath, undefined, true);
+    return;
+  }
+  stopOrphanedCommand(status);
+  if (settling && !groupAlive(status.pid)) removeMatches(status.cleanupOnFailure);
+}
+
+/**
+ * Stop a command whose runner is gone.
+ *
+ * Nothing can record its outcome any more: `reconcile` fails it whatever it
+ * does next. Left running, it only keeps writing under the prefix a retry will
+ * use, and it keeps the group alive, which blocks the cleanup. Identity-checked
+ * through `commandAlive`, never a bare pid. Waits up to a second, synchronously,
+ * for the group to empty, so the cleanup that follows can run.
+ */
+function stopOrphanedCommand(status: CommandStatus): void {
+  if (!commandAlive(status)) return;
+  try {
+    process.kill(status.commandPid as number, "SIGKILL");
+  } catch {
+    return;
+  }
+  const deadline = Date.now() + 1000;
+  const tick = new Int32Array(new SharedArrayBuffer(4));
+  while (groupAlive(status.pid) && Date.now() < deadline) Atomics.wait(tick, 0, 0, 20);
+}
+
+async function waitForGroupExit(pid: number, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (groupAlive(pid) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
 }
 
 /**
@@ -624,10 +743,18 @@ function reconcileLocked(status: DownloadStatus, statusDir?: string): DownloadSt
   // only truthful outcome and it must not be overwritten.
   const current = readStatus(status.id, statusDir);
   if (current && (current.pid !== status.pid || current.startedAtMs !== status.startedAtMs)) return current;
+  // A command snapshot whose status is gone has nothing to reconcile against.
+  // The usual way it goes is a consumer clearing it after recording the
+  // outcome, so the attempt may well have COMPLETED: failing it would recreate
+  // a status for a finished download and run `cleanupOnFailure` over its
+  // output. Curl keeps its old behavior; its cleanup is a claim, not a delete.
+  if (!current && isCommandStatus(status)) return status;
   const attempt = current ?? status;
 
   if (isTerminal(attempt.state)) return attempt;
   if (isAlive(attempt)) return attempt;
+
+  if (isCommandStatus(attempt)) return reconcileCommand(attempt, statusDir);
 
   const finalExists = existsSync(attempt.outputPath);
   const sizeMatches =
@@ -658,6 +785,40 @@ function reconcileLocked(status: DownloadStatus, statusDir?: string): DownloadSt
 }
 
 /**
+ * A command whose runner died before recording an outcome is a failure.
+ *
+ * Never completed, unlike curl's `finalizing` case: there is no rename for the
+ * package to have performed, and the only evidence of success is the command's
+ * exit code, which a dead runner never recorded. A file on disk proves nothing
+ * — the command may have died halfway through writing it.
+ */
+function reconcileCommand(attempt: CommandStatus, statusDir?: string): CommandStatus {
+  // Settled here, so the cleanup is this call's to run, and it runs before the
+  // terminal write that frees the id for a retry.
+  releaseAbandoned(attempt, true);
+  const reconciled: CommandStatus = {
+    ...attempt,
+    state: "failed",
+    finishedAt: attempt.finishedAt ?? Date.now(),
+    error:
+      attempt.error ??
+      (attempt.bytesDownloaded > 0
+        ? { code: "interrupted", message: "The download stopped unexpectedly, before the command reported an outcome." }
+        : {
+            code: "runner_failed",
+            message:
+              "The download stopped before any progress was recorded, so the helper process most likely failed to start.",
+          }),
+  };
+  try {
+    writeStatus(reconciled, statusDir);
+  } catch {
+    // Reporting the reconciled state matters more than persisting it.
+  }
+  return reconciled;
+}
+
+/**
  * Describe HOW an abandoned download died, using what is actually on disk.
  *
  * The previous single message claimed "The partial file was kept, so it can
@@ -671,7 +832,7 @@ function reconcileLocked(status: DownloadStatus, statusDir?: string): DownloadSt
  * The distinguishing signal is bytes-on-disk. A runner that never moved a byte
  * did not fail mid-transfer; it failed to start.
  */
-function describeAbandonment(status: DownloadStatus): NonNullable<DownloadStatus["error"]> {
+function describeAbandonment(status: CurlStatus): NonNullable<DownloadStatus["error"]> {
   const partialBytes = existsSync(status.partPath) ? safeSize(status.partPath) : 0;
 
   if (partialBytes > 0) {

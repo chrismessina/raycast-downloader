@@ -36,9 +36,8 @@ export function isTerminal(state: DownloadState): boolean {
   return TERMINAL.has(state);
 }
 
-export interface DownloadStatus {
-  /** Bumped only on incompatible shape changes; readers reject unknown versions. */
-  schema: 1;
+/** Fields every status carries, whichever transport wrote it. */
+export interface StatusBase {
   id: string;
   /** Process group leader of the detached runner. `process.kill(-pid)` targets the group. */
   pid: number;
@@ -49,9 +48,6 @@ export interface DownloadStatus {
   startedAtMs: number;
   state: DownloadState;
   filename: string;
-  outputPath: string;
-  /** Where bytes land until the transfer is verified. Retained on failure for `curl -C -`. */
-  partPath: string;
   bytesDownloaded: number;
   totalBytes?: number;
   speedBytesPerSec?: number;
@@ -63,6 +59,28 @@ export interface DownloadStatus {
   startedAt: number;
   finishedAt?: number;
   error?: { code: string; message: string; httpStatus?: number };
+  /**
+   * Which command instance currently owns this download, and until when.
+   * Adoption is a compare-and-swap on this field.
+   */
+  ownerId?: string;
+  leaseUntil?: number;
+  /**
+   * Opaque per-consumer payload. Deliberately NOT the source URL: signed URLs are
+   * bearer credentials. Store an identifier here and re-resolve instead.
+   */
+  meta?: Record<string, unknown>;
+}
+
+/** A download from a URL, written by `startDownload`. */
+export interface CurlStatus extends StatusBase {
+  /** Bumped only on incompatible shape changes; readers reject unknown versions. */
+  schema: 1;
+  /** Absent on every status a 0.2.x runner wrote; `"curl"` is the same thing. */
+  transport?: "curl";
+  outputPath: string;
+  /** Where bytes land until the transfer is verified. Retained on failure for `curl -C -`. */
+  partPath: string;
   /**
    * The partial file at `partPath` MUST NOT be resumed: delete or replace it
    * before starting another attempt against this path. Set when the runner put
@@ -76,17 +94,83 @@ export interface DownloadStatus {
    * was verified safe — a runner older than 0.1.3 cannot set this field.
    */
   partialUnsafe?: boolean;
+}
+
+/**
+ * A foreign command run by `startCommand`.
+ *
+ * The command owns its own filenames, so the package records no `partPath`
+ * at all, and an `outputPath` only when `resolveOutput` found one. A status
+ * claiming a `.part` the package never writes would read true and be false.
+ *
+ * Schema 2, so a 0.2.x reader, which accepts only schema 1, skips it rather
+ * than reading a status with no paths as a curl download.
+ */
+export interface CommandStatus extends StatusBase {
+  schema: 2;
+  transport: "command";
+  /** The command's output, when `resolveOutput` matched a file after a successful exit. */
+  outputPath?: string;
+  partPath?: never;
+  partialUnsafe?: never;
   /**
-   * Which command instance currently owns this download, and until when.
-   * Adoption is a compare-and-swap on this field.
+   * The command's stdout and stderr, captured to files under `statusDir`.
+   * Each is capped at about 1 MiB: the head and the tail are kept and the
+   * middle is dropped, because an error usually ends the stream. Retained
+   * after the run ends; removed with the status by `clearStatus` and
+   * `pruneStatuses`.
    */
-  ownerId?: string;
-  leaseUntil?: number;
+  stdoutPath: string;
+  stderrPath: string;
+  /** The command's exit code, once it has exited. */
+  exitCode?: number;
+  /** The signal that ended the command, when one did. */
+  exitSignal?: string;
   /**
-   * Opaque per-consumer payload. Deliberately NOT the source URL: signed URLs are
-   * bearer credentials. Store an identifier here and re-resolve instead.
+   * The files to delete if the run fails or is canceled. Recorded here so
+   * `killDownload` and `reconcile` can delete them when the runner is too dead
+   * to do it itself — which they do only if its whole process group is gone.
    */
-  meta?: Record<string, unknown>;
+  cleanupOnFailure?: { dir: string; namePrefix: string; suffixes: string[] }[];
+  /**
+   * The command's own process identity, recorded once it has started. `pid`
+   * names the runner, and stops describing the work if the runner alone is
+   * killed: the command keeps running, and keeps writing under its prefix.
+   */
+  commandPid?: number;
+  commandStartedAtMs?: number;
+}
+
+/**
+ * One status file. Narrow on `transport` before reading paths:
+ * `status.transport === "command"` is a `CommandStatus`, anything else a
+ * `CurlStatus`.
+ */
+export type DownloadStatus = CurlStatus | CommandStatus;
+
+/** True for a status written by `startCommand`. */
+export function isCommandStatus(status: DownloadStatus): status is CommandStatus {
+  return status.transport === "command";
+}
+
+/**
+ * True when the command a runner spawned is still running, and is the same
+ * process: `(commandPid, commandStartedAtMs)`, never a bare pid. False when
+ * either is missing or the start time cannot be read, so an unprovable
+ * identity is never signalled and never blocks a retry.
+ */
+export function commandAlive(status: CommandStatus): boolean {
+  const { commandPid, commandStartedAtMs } = status;
+  if (typeof commandPid !== "number" || !Number.isInteger(commandPid) || commandPid <= 0) return false;
+  if (typeof commandStartedAtMs !== "number" || !Number.isFinite(commandStartedAtMs)) return false;
+  try {
+    process.kill(commandPid, 0);
+  } catch {
+    return false;
+  }
+  const actual = processStartTimeMs(commandPid);
+  // Tolerance because `ps` reports whole seconds, as in `isAlive`.
+  return actual !== undefined && Math.abs(actual - commandStartedAtMs) < 2000;
 }
 
 /**
@@ -225,8 +309,7 @@ function readStatusFile(path: string): DownloadStatus | null {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as DownloadStatus;
     // A file from a future version may not mean what this code thinks it means.
     if (
-      parsed?.schema !== 1 ||
-      typeof parsed.id !== "string" ||
+      typeof parsed?.id !== "string" ||
       !Number.isInteger(parsed.pid) ||
       parsed.pid <= 0 ||
       !Number.isFinite(parsed.startedAtMs) ||
@@ -236,11 +319,32 @@ function readStatusFile(path: string): DownloadStatus | null {
         parsed.state !== "downloading" &&
         parsed.state !== "finalizing" ||
       typeof parsed.filename !== "string" ||
-      typeof parsed.outputPath !== "string" ||
-      typeof parsed.partPath !== "string" ||
       !Number.isFinite(parsed.bytesDownloaded) ||
       !Number.isFinite(parsed.heartbeatAt) ||
       !Number.isFinite(parsed.startedAt)
+    ) {
+      return null;
+    }
+    if (parsed.schema === 2) {
+      // Every path field is checked for what it must NOT be, too: a command
+      // status carrying a `partPath` would send the curl cleanup paths after a
+      // file the package never wrote.
+      if (
+        parsed.transport !== "command" ||
+        (parsed.outputPath !== undefined && typeof parsed.outputPath !== "string") ||
+        parsed.partPath !== undefined ||
+        typeof parsed.stdoutPath !== "string" ||
+        typeof parsed.stderrPath !== "string"
+      ) {
+        return null;
+      }
+      return parsed;
+    }
+    if (
+      parsed.schema !== 1 ||
+      (parsed.transport !== undefined && parsed.transport !== "curl") ||
+      typeof parsed.outputPath !== "string" ||
+      typeof parsed.partPath !== "string"
     ) {
       return null;
     }
@@ -270,11 +374,25 @@ export function listStatuses(dir?: string): DownloadStatus[] {
 }
 
 export function clearStatus(id: string, dir?: string): void {
-  try {
-    unlinkSync(statusPath(id, dir));
-  } catch {
-    // Already gone.
+  // The command logs go with the status: nothing else names them, so once the
+  // status is gone they would sit in `statusDir` forever. A curl status has
+  // none, and the unlinks below are no-ops for it.
+  for (const path of [statusPath(id, dir), ...commandLogPaths(id, dir)]) {
+    try {
+      unlinkSync(path);
+    } catch {
+      // Already gone.
+    }
   }
+}
+
+/**
+ * Where `startCommand` captures a command's output: beside the status, named
+ * by id. A retry under the same id truncates them, like it replaces the status.
+ */
+export function commandLogPaths(id: string, dir?: string): [stdoutPath: string, stderrPath: string] {
+  const base = statusPath(id, dir).replace(/\.json$/, "");
+  return [`${base}.stdout.log`, `${base}.stderr.log`];
 }
 
 /**
@@ -621,7 +739,7 @@ export function pruneStatuses(options: PruneOptions = {}): number {
       // file sitting in the user's Downloads folder. Reap it as soon as the
       // transfer is known dead. (Observed 2026-08-01: a 0-byte `.part` next to
       // every failed download, from a runner that could not load its own modules.)
-      if (!alive && status.partPath) {
+      if (!alive && !isCommandStatus(status) && status.partPath) {
         try {
           if (existsSync(status.partPath) && statSync(status.partPath).size === 0) unlinkSync(status.partPath);
         } catch {
@@ -632,7 +750,7 @@ export function pruneStatuses(options: PruneOptions = {}): number {
       if (age > olderThanMs || (abandoned && age > olderThanMs)) {
         // Only reap the partial once nothing can resume from it.
         try {
-          if (status.partPath && existsSync(status.partPath)) unlinkSync(status.partPath);
+          if (!isCommandStatus(status) && status.partPath && existsSync(status.partPath)) unlinkSync(status.partPath);
         } catch {
           // Best effort.
         }

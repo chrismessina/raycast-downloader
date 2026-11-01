@@ -33,15 +33,26 @@ replaces the file a watcher was attached to — so readers poll instead.
 
 The two halves of the public interface, kept deliberately independent.
 
-**Layer A** is the transport: it fetches from a URL, supervises the [runner](#runner), and tracks
-progress. **Layer B** is everything useful to any caller that puts a file on disk regardless of how
-it got the bytes — choosing a safe filename, classifying errors, formatting progress, recording
-history.
+**Layer A** is the transport: it supervises the [runner](#runner) and tracks progress, either
+fetching from a URL itself or running a [foreign command](#foreign-command). **Layer B** is
+everything useful to any caller that puts a file on disk regardless of how it got the bytes —
+choosing a safe filename, classifying errors, formatting progress, recording history.
 
-The split is load-bearing rather than tidy. Some tools own their own transport: they never expose a
-URL, choose their own destination, and report no progress. Such a tool can use Layer B completely
-while Layer A is structurally unusable to it. So Layer B must never depend on Layer A — collapsing
-them would force every caller through a URL-shaped interface that does not fit all of them.
+The split is load-bearing rather than tidy. A caller that only wants Layer B must be able to take it
+without the process machinery, so Layer B must never need Layer A to load. (History reaches the
+status directory lazily, for reconciliation and its default lock location.)
+
+## Foreign command
+
+A program the package runs in the [runner](#runner) but does not understand: it owns its own
+network, its own filenames and its own output format. The package cannot see its bytes, so the only
+success signal is its exit code; it cannot know its filenames, so the caller declares a name prefix
+and suffixes, and progress and cleanup select files by that pair; and it cannot parse its output, so
+it captures stdout and stderr to files the caller reads afterward.
+
+A foreign command's [status file](#status-file) has its own shape. It carries no partial file,
+because the package never writes one, and an output path only when one was found after the command
+succeeded. Code that reads a status checks which kind it is before reading its paths.
 
 ## Partial file
 

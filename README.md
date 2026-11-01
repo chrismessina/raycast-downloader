@@ -102,7 +102,7 @@ The package itself logs nothing and takes no logger dependency. That is delibera
 
 **Survives:** Raycast dismissal, the command being unloaded, the parent process exiting.
 
-**Does not survive** (without user action): machine sleep, power loss, unattended network drops. A partial file is retained so an interrupted transfer resumes via HTTP Range instead of starting over.
+**Does not survive** (without user action): machine sleep, power loss, unattended network drops. For `startDownload`, a partial file is retained so an interrupted transfer resumes via HTTP Range instead of starting over. `startCommand` makes no resume claim at all: a foreign command's resume semantics are its own (see [Foreign commands](#foreign-commands-startcommand)).
 
 **Resume is not automatic on a byte count.** A `.part` file is resumed only when the package can identify it as its own AND the server gave it something to check: the URL it came from and the `ETag`/`Last-Modified` that describe the bytes are recorded beside the file as it downloads, and the validator is sent back as `If-Range`. A partial with no record — one written by an older version, or a file that happens to occupy the path — is reset and the download restarts, and so is one whose server sent no validator at all. A re-signed URL still resumes: identity ignores the query string, which is what makes the documented "request a fresh link and continue" recovery work. `curl -C -` asserts that the bytes on disk are a correct prefix of what it is fetching, and nothing downstream can check that assertion: measured against a Range-capable server, an 8-byte wrong prefix completes with exit 0, HTTP 206, and a published file that is silently spliced.
 
@@ -135,11 +135,54 @@ Some environments can't resolve a process's start time at all. Two different que
 
 ## Two layers
 
-**Layer A — transport** (`status`, `detach`, `curl`): for extensions downloading from a URL.
+**Layer A — transport** (`status`, `detach`, `curl`, `command`): detached work reported through status files. `startDownload` downloads from a URL; `startCommand` detaches a command that owns its own transport.
 
 **Layer B — everything else** (`paths`, `errors`, `progress`, `history`): useful to any extension that puts a file on disk, however it got the bytes.
 
-The split is deliberate. A tool that owns its own transport — a vendor CLI, say, which never exposes a URL, picks its own output path, and emits no progress — can consume Layer B without being forced through a URL-shaped API that does not fit it.
+The split is deliberate. Layer B never needs Layer A to load, so a tool that only wants safe paths, error codes or history takes those without the process machinery. (`history` does reach into `status` lazily: `reconcileHistory` reads status files, and `createDownloadHistory` puts its lock in the status directory unless you pass `lockDir`.)
+
+## Foreign commands: `startCommand`
+
+Some tools never give you a URL. `ipatool` negotiates Apple's auth itself, picks its own filename and streams the bytes, so `startDownload` cannot carry it, and a plain `spawn` dies with the command when the user presses Escape. `startCommand` runs such a command in the same detached runner and reports it through the same status files, so `watchStatus`, `killDownload`, `reconcile`, leases and `reconcileHistory` all work on its ticket unchanged.
+
+```ts
+import { existsSync, readFileSync } from "node:fs";
+import { startCommand, watchStatus } from "@chrismessina/raycast-downloader";
+
+const prefix = `${bundleId}_${adamId}_`; // the separator keeps two different apps apart
+const ticket = await startCommand({
+  // One id per destination: a second download of the same app is refused while this one runs.
+  id: `ipa-${adamId}`,
+  argv: [ipatoolPath, "download", "-b", bundleId, "-o", dir, "--format", "json", "--non-interactive"],
+  filename: `${appName}.ipa`,
+  progress: { kind: "watchFiles", dir, namePrefix: prefix, suffixes: [".ipa.tmp", ".ipa"], expectedBytes },
+  cleanupOnFailure: [{ dir, namePrefix: prefix, suffixes: [".ipa.tmp"] }],
+  stallSeconds: 60,
+});
+
+watchStatus(ticket.id, {
+  onSettled: (status) => {
+    if (status.transport !== "command") return;
+    // Read the path from the command's own JSON line; classify a failure from its stderr.
+    // Best effort: a log that could not be written is missing, not empty.
+    const stdout = existsSync(status.stdoutPath) ? readFileSync(status.stdoutPath, "utf8") : "";
+    const stderr = existsSync(status.stderrPath) ? readFileSync(status.stderrPath, "utf8") : "";
+  },
+});
+```
+
+What it does, and deliberately does not:
+
+- **Success is the exit code** (`successExitCodes`, default `[0]`). There is no size check and no rename: the command published its own file, and the sizes a caller can get rarely match it (Apple's `fileSizeBytes` is the *installed* size). `expectedBytes` is for display only.
+- **Progress is declared, not called back**, because it is evaluated in the detached runner. `watchFiles` polls the files that match a required `namePrefix` and one of the `suffixes`. The displayed `bytesDownloaded` is the largest size among those modified since the run began, so a finished file from an earlier download of the same app does not read as progress. `lastByteAt` advances whenever any matching file, fresh or not, changes size or modification time, or a match appears or disappears, which is what keeps `stallSeconds` from killing `ipatool` while it assembles a final `.ipa` larger than the `.ipa.tmp` it downloaded. `stdoutPattern` reads a byte count from stdout lines instead (named groups `bytes` and, optionally, `total`).
+- **stdout and stderr are captured** to `status.stdoutPath` and `status.stderrPath`, beside the status, mode `0600`. Each is capped at about 1 MiB. The head and the tail are kept and the middle is dropped, because the reason for a failure is usually at the end. When the runner records the failure (a non-zero exit, a stall, a timeout), `error.message` ends with the last non-empty stderr line, or the last stdout line when stderr is empty (ipatool with `--format json` reports its errors on stdout). A failure recorded by `reconcile` or `killDownload` after the runner itself died has its own message, so read `stderrPath` for the command's account. The logs are kept after the run ends and removed with the status by `clearStatus` and `pruneStatuses`, so read them before you clear it.
+- **Cleanup is yours to declare and only runs on failure.** `cleanupOnFailure` files are deleted when the run fails, stalls, times out or is canceled, and only after the command has exited, so it cannot recreate them. "The command" is the process in `argv[0]`: a descendant it starts is not tracked, so point `argv` at the program that does the writing, not a wrapper around it. The files are never deleted on success, because the finished file usually shares the prefix. If the runner is killed before it can clean up, `killDownload` or `reconcile` does it. If the command outlived its runner, they stop it first (it is identified by its own pid and start time, recorded on the status), because nothing could record its outcome anyway; a descendant still holding the process group open makes them skip the cleanup rather than defer it. Delete stale partials before you start a download either way.
+- **One live attempt per id.** Retry reuses the id, so `startCommand` refuses (`code: "conflict"`) while an attempt under that id is still running, including one still shutting down after a cancel, and a command whose runner was killed but which has not yet been stopped by `killDownload` or `reconcile`. Only the id is checked: two different ids whose `cleanupOnFailure` matches the same files are not kept apart, so derive the id from whatever the prefix is derived from. A retry admitted early would share the old attempt's prefix and status file, and the old attempt's cleanup and final write would land on the new one. `await killDownload(...)` before retrying.
+- **`resolveOutput` is a fallback.** Prefer reading the path from stdout when the command prints it. `newestMatch` picks the newest matching file modified since the run began (to within about a second), so a file an earlier run left behind is not reported unless it was written in that last second. When nothing matches, the status still completes, with `outputPath` unset.
+- **No resume.** `ipatool` resumes from its own `.ipa.tmp`, and a corrupt one fails with "negative offset", which is why a consumer deletes stale partials before starting.
+- **`maxSeconds`** is a wall-clock ceiling, off by default. Machine sleep counts against it, so prefer `stallSeconds`, which also defaults off and requires `progress`. Its clock restarts when the machine wakes (the runner notices a heartbeat that arrives seconds late), so a closed lid is not a stall. A command that is still silent `stallSeconds` after waking is.
+
+The status is a `CommandStatus` (`schema: 2`, `transport: "command"`): no `partPath`, and an `outputPath` only when `resolveOutput` found one. Narrow on `transport` before reading paths.
 
 ## Design notes
 
@@ -182,9 +225,11 @@ paths     expandHome · isContained · resolveDirectory · uniquePath · sanitiz
 errors    DownloadError · DownloadErrorCode · classifyHttpStatus · isDownloadError
 progress  formatBytes · formatSpeed · formatEta · formatProgressLine · createThrottle
 history   createDownloadHistory
-status    writeStatus · readStatus · listStatuses · watchStatus · pruneStatuses
-          isAlive · isStalled · isTerminal · acquireLease · releaseLease
+status    writeStatus · readStatus · listStatuses · watchStatus · pruneStatuses · clearStatus
+          isAlive · isStalled · isTerminal · isCommandStatus · commandLogPaths
+          acquireLease · releaseLease
 detach    startDownload · killDownload · reconcile · runnerPath
+command   startCommand
 curl      buildCurlConfig · parseCurlMeter · parseWriteOut · classifyCurlFailure
 ```
 
@@ -220,6 +265,10 @@ A failed or cancelled attempt leaves a `.part` only when it holds bytes the file
 **A 3xx is never a successful download — including with redirects on.** With redirects on (the default) curl follows the hops and reports the final 2xx, so the usual redirect is invisible to you; but `--location` only follows a response carrying a usable `Location`, so a **304** (you sent a conditional header) or a **300** ends the transfer as itself. Those now fail with `http_client` rather than publishing an empty or stale file. With `followRedirects: false`, curl writes the redirect *body* to the `.part` file and exits 0 — that stub is discarded and the download fails with "The server redirected (HTTP 302) but redirects are disabled." Expose the preference if your users need it; don't expect a 302 to still produce a file.
 
 **Never put a signed URL in `meta`.** It is persisted to the status file. Store an identifier you can re-resolve from instead.
+
+**`startCommand`'s `argv` is world-readable.** The package keeps its own secrets out of argv, but it cannot redesign someone else's command line: everything in `argv` is visible to every process on the machine through `ps`. Pass a credential through `env`, which reaches the runner over a pipe like the rest of its payload, or through a `0600` file the command reads. Whatever the command itself prints is another matter: stdout and stderr are captured verbatim to the `0600` logs, and on failure the last stderr line (or the last stdout line, when stderr is empty) goes into `error.message`, so a command that echoes its token puts it on disk.
+
+**Narrow a status on `transport` before reading its paths.** `DownloadStatus` is `CurlStatus | CommandStatus`. A `CommandStatus` has no `partPath`, and an `outputPath` only when one was resolved; code written against 0.2.x that reads `status.outputPath` as a `string` no longer compiles, and the fix is a `status.transport === "command"` check. An extension that never calls `startCommand` never has a command status in its status directory.
 
 **Validating `outputPath` is yours.** Layer A writes to the path you hand it, and does not check that the path lands where you meant. That is deliberate — the user picks the download location, and a library that overrode it would be wrong more often than right — but it means a path you derived from anything untrusted is your problem, not the library's. A `Content-Disposition` filename, an API-supplied name, or a title pulled from a page can all contain `../` or a path separator, and a symlink in the destination directory can redirect the final rename after your own check passed.
 
