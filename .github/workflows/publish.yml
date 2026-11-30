@@ -11,6 +11,8 @@ name: Publish Package
 on:
   release:
     types: [created]
+  # Started by release.yml (the shared npm-library-release workflow) at the release tag.
+  workflow_dispatch:
 
 # Two releases racing would both pass the "is it published?" check and one would
 # fail on a 403. Serialize instead.
@@ -20,6 +22,8 @@ concurrency:
 
 jobs:
   publish:
+    # A manual start only from a tag: a branch named like a version must not upload.
+    if: github.event_name == 'release' || github.ref_type == 'tag'
     # macOS, not ubuntu: `package.json` declares `"os": ["darwin", "win32"]`
     # because Raycast only runs there, and `npm ci` enforces that field against
     # the ROOT package — so a Linux runner fails EBADPLATFORM before it can
@@ -33,8 +37,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "20"
+          # Trusted publishing needs Node 22.14+ and npm 11.5.1+.
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
+      - run: npm install -g npm@11.19.1
 
       # --ignore-scripts: a compromised transitive dependency's install hook must not
       # execute in this job at all. This package has zero runtime deps and its own
@@ -71,14 +77,13 @@ jobs:
         run: |
           NAME="$(node -p "require('./package.json').name")"
           VERSION="$(node -p "require('./package.json').version")"
-          if npm view "$NAME@$VERSION" version >/dev/null 2>&1; then
+          # One exact-version lookup decides: the version printed (published), E404 (absent: a
+          # new version, or a new package), or anything else (unknown: stop, never upload blind).
+          set +e; OUT="$(npm view "$NAME@$VERSION" version 2>&1)"; CODE=$?; set -e
+          if [ "$CODE" -eq 0 ] && [ "$OUT" = "$VERSION" ]; then
             echo "already=true" >> "$GITHUB_OUTPUT"
             echo "$NAME@$VERSION is already published — will skip."
-          elif npm view "$NAME" version >/dev/null 2>&1; then
-            # Package exists, this version doesn't. Unambiguous: publish.
-            echo "already=false" >> "$GITHUB_OUTPUT"
-          elif npm view "$NAME" version 2>&1 | grep -q "E404"; then
-            # Whole package is new (first publish).
+          elif printf '%s' "$OUT" | grep -q "E404"; then
             echo "already=false" >> "$GITHUB_OUTPUT"
           else
             echo "::error::Could not determine publish state for $NAME@$VERSION (registry unreachable?). Refusing to publish blind."
@@ -90,7 +95,7 @@ jobs:
         # --ignore-scripts here too: dist/ was built and tested in the tokenless steps
         # above, so prepublishOnly re-running is redundant — and running ANY script in
         # the one step that holds the credential is the thing worth avoiding.
-        # --provenance publishes a signed attestation linking the tarball to this run.
+        # Trusted publishing (OIDC): `id-token: write` lets npm exchange GitHub's token for a
+        # short-lived publish credential, so no token is stored; npmjs.com's trusted publisher names
+        # this repository and `publish.yml`. --provenance links the tarball to this run.
         run: npm publish --access public --ignore-scripts --provenance
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
