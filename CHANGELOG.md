@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0
+## Unreleased
 
 **A yt-dlp progress preset.** `startCommand({ argv: [ytdlp, …yourOptions, ...ytdlpProgressArgs(), …urls],
 progress: { kind: "ytdlp" } })` reads what yt-dlp prints and writes it to the status: bytes and a
