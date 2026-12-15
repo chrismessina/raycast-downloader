@@ -34,7 +34,16 @@ export type CommandProgress =
        */
       expectedBytes?: number;
     }
-  | { kind: "stdoutPattern"; pattern: string };
+  | { kind: "stdoutPattern"; pattern: string }
+  | {
+      kind: "ytdlp";
+      /**
+       * On a failed or canceled run, delete the partial downloads (`.part`,
+       * `.ytdl`, `.part-Frag<N>[.part]` beside each announced destination) of
+       * every item that never printed its final path. Off by default.
+       */
+      cleanupIntermediates?: boolean;
+    };
 
 export interface CommandRunnerPayload {
   kind: "command";

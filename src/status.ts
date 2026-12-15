@@ -56,6 +56,14 @@ export interface StatusBase {
   heartbeatAt: number;
   /** Bytes-moving signal. Stall detection keys off this, never off `heartbeatAt`. */
   lastByteAt?: number;
+  /**
+   * When the stall clock last restarted, epoch ms: the later of `lastByteAt`
+   * and the runner's last wake from machine sleep, or the time of the write
+   * itself while the run is `finalizing` (the clock is paused there). Written
+   * by the command runner only; absent on curl statuses and on statuses an
+   * older runner wrote.
+   */
+  stallClockAt?: number;
   startedAt: number;
   finishedAt?: number;
   error?: { code: string; message: string; httpStatus?: number };
@@ -109,8 +117,24 @@ export interface CurlStatus extends StatusBase {
 export interface CommandStatus extends StatusBase {
   schema: 2;
   transport: "command";
-  /** The command's output, when `resolveOutput` matched a file after a successful exit. */
+  /**
+   * The command's output, when `resolveOutput` matched a file after a
+   * successful exit. For `progress.kind: "ytdlp"`, the last path yt-dlp
+   * printed once an item's file was in place, at any state: it proves nothing
+   * about success, which is the exit code.
+   */
   outputPath?: string;
+  /**
+   * `progress.kind: "ytdlp"` only: every final path yt-dlp printed, one per
+   * finished item (or format), in order. Absent until the first one.
+   */
+  outputPaths?: string[];
+  /** `progress.kind: "ytdlp"` only: the current playlist item, 1-based, when yt-dlp reported one. */
+  itemIndex?: number;
+  /** `progress.kind: "ytdlp"` only: how many items the playlist has, when yt-dlp reported it. */
+  itemCount?: number;
+  /** `progress.kind: "ytdlp"` only: items that ended without downloading anything (already on disk). */
+  itemsSkipped?: number;
   partPath?: never;
   partialUnsafe?: never;
   /**

@@ -266,6 +266,8 @@ function validate(options: StartCommandOptions): void {
         fail(`progress.pattern is not a valid regular expression: ${(error as Error).message}`);
       }
       if (!compiled?.source.includes("(?<bytes>")) fail("progress.pattern must have a named group `bytes`.");
+    } else if (progress.kind === "ytdlp") {
+      // Accepted; `cleanupIntermediates` travels to the runner in the payload.
     } else {
       fail(`Unknown progress kind ${JSON.stringify((progress as { kind?: unknown }).kind)}.`);
     }
