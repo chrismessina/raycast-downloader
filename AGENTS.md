@@ -52,8 +52,10 @@ through a lock.
 | `src/command.ts` | A | `startCommand`: option validation, the command payload and its status seed |
 | `src/curl.ts` | A | curl config building + meter/write-out parsing |
 | `src/runner.ts` | A | the detached child. Runs outside the Raycast host; a `kind: "command"` payload goes to `command-runner.ts` |
-| `src/command-runner.ts` | A | runs a foreign command in the runner: file/stdout progress, capped logs, watchdogs, cleanup |
+| `src/command-runner.ts` | A | runs a foreign command in the runner: file/stdout/yt-dlp progress, the yt-dlp stdout guard and `ERROR:` tracker, capped logs, watchdogs and the stall clock, cleanup |
 | `src/command-files.ts` | A | prefix + suffix file matching and process-group liveness, shared by runner and host |
+| `src/ytdlp.ts` | A | the yt-dlp adapter: `ytdlpProgressArgs()` (exported), the line parser that turns its records into progress events, and `removePartialDownloads` for `cleanupIntermediates`. Bundled into the runner. The line format is internal |
+| `src/progress-events.ts` | A | progress events and the pure reducer that owns the yt-dlp status figures (bytes, total, speed, ETA, item fields, `finalizing`, `outputPaths`). No imports; internal, not exported from `index.ts` |
 | `src/notify.ts` | A | the runner's finish notification, for both transports |
 | `src/paths.ts` | B | `expandHome`, `isContained`, `resolveDirectory`, `uniquePath`, … |
 | `src/errors.ts` `src/progress.ts` `src/history.ts` | B | errors, formatting, history records |
@@ -81,9 +83,14 @@ the terminal state is what lets `startCommand` admit a retry under the same id a
   export `formatBytes`/`formatSpeed`, and that is *still* not a reason to depend on it. The
   duplication is the deliberate trade: fifteen lines of arithmetic beats coupling the runner to
   another package. Leave it.
-- **`src/runner.ts` must not import `@raycast/api`**, and neither may anything it imports
-  (`command-runner.ts`, `command-files.ts`, `notify.ts`). It runs outside the host. Anything it
-  imports gets inlined by the bundler, so its import graph stays `node:*` + local modules.
+- **`src/runner.ts` must not import `@raycast/api`**, and neither may any local module in its
+  import graph (`command-runner.ts`, `command-files.ts`, `notify.ts`, `ytdlp.ts`,
+  `progress-events.ts`, `curl.ts`, `paths.ts`, `partial.ts`, `status.ts`, and through them
+  `lock.ts` and `errors.ts`). It runs outside the host. Anything it imports gets
+  inlined by the bundler, so its import graph stays `node:*` + local modules. The one
+  `@raycast/api` reference in that graph is `statusDir`'s lazy `require` in `src/status.ts`
+  (inside a `try`, taken only when no directory is passed); the runner never reaches it, because
+  its payload always carries `statusDir`.
 - **`@raycast/api` is always lazily `require`d**, never a top-level import — the runner and the
   tests run outside Raycast.
 - **Process identity is `(pid, startedAtMs)`, never a bare pid** (`src/status.ts:393-396`, matched

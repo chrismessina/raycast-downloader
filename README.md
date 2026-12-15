@@ -145,6 +145,8 @@ The split is deliberate. Layer B never needs Layer A to load, so a tool that onl
 
 Some tools never give you a URL. `ipatool` negotiates Apple's auth itself, picks its own filename and streams the bytes, so `startDownload` cannot carry it, and a plain `spawn` dies with the command when the user presses Escape. `startCommand` runs such a command in the same detached runner and reports it through the same status files, so `watchStatus`, `killDownload`, `reconcile`, leases and `reconcileHistory` all work on its ticket unchanged.
 
+yt-dlp has a progress preset of its own, which changes what stdout capture keeps, how the failure reason is picked and where `outputPath` comes from: see [yt-dlp](#yt-dlp).
+
 ```ts
 import { existsSync, readFileSync } from "node:fs";
 import { startCommand, watchStatus } from "@chrismessina/raycast-downloader";
@@ -183,6 +185,91 @@ What it does, and deliberately does not:
 - **`maxSeconds`** is a wall-clock ceiling, off by default. Machine sleep counts against it, so prefer `stallSeconds`, which also defaults off and requires `progress`. Its clock restarts when the machine wakes (the runner notices a heartbeat that arrives seconds late), so a closed lid is not a stall. A command that is still silent `stallSeconds` after waking is.
 
 The status is a `CommandStatus` (`schema: 2`, `transport: "command"`): no `partPath`, and an `outputPath` only when `resolveOutput` found one. Narrow on `transport` before reading paths.
+
+## yt-dlp
+
+yt-dlp's output says far more than a file size can: which stream it is on, which playlist item, when it starts merging, which file it finished. `progress: { kind: "ytdlp" }` reads that. You put `ytdlpProgressArgs()` into `argv`, those arguments make yt-dlp print a few records the package owns, and the runner turns them into status fields. Everything in [Foreign commands](#foreign-commands-startcommand) still holds unless this section says otherwise.
+
+```ts
+import { formatProgressLine, startCommand, watchStatus, ytdlpProgressArgs } from "@chrismessina/raycast-downloader";
+
+const ticket = await startCommand({
+  id: `ytdlp-${videoId}`,
+  // Your options, then the preset, then the URLs. Nothing but URLs may follow the preset.
+  argv: [ytdlpPath, "-P", downloadsDir, "-o", "%(title)s [%(id)s].%(ext)s", ...ytdlpProgressArgs(), url],
+  filename: title,
+  progress: { kind: "ytdlp", cleanupIntermediates: true },
+  stallSeconds: 120, // leave unset for clips (--download-sections), see below
+});
+
+watchStatus(ticket.id, {
+  // "2 of 5 · 41% · 12.3 MB / 30.0 MB · 2.1 MB/s · 9s", or "2 of 5 · Finalizing…"
+  onChange: (s) => {
+    toast.message = formatProgressLine(s);
+  },
+  onSettled: (s) => {
+    if (s.transport !== "command") return;
+    // Every file yt-dlp put in place, in order. Read it before clearStatus.
+    const files = s.outputPaths ?? [];
+  },
+});
+```
+
+**What the status carries.** The item fields (`itemIndex`, `itemCount`, `itemsSkipped`, `outputPaths`) are optional and written only by this kind. The byte, speed and ETA fields every status has mean the following here:
+
+- `bytesDownloaded` and `totalBytes` describe the current item, summed across its streams. A merged video downloads video and audio as two streams; the figures add them instead of starting over at the second. `totalBytes` is the larger of yt-dlp's approximate size for the item and the sum of its streams' reported totals, and is unset when neither is known (`formatProgressLine` then shows bytes without a percentage). Both start over at each playlist item. A stream yt-dlp restarts overwrites its own count, so the figure can go down.
+- `speedBytesPerSec` is the current stream's speed as yt-dlp reports it; yt-dlp has no aggregate. `etaSeconds` is the item's remaining bytes divided by that speed, rounded up, and not yt-dlp's per-stream ETA, which would jump at each stream boundary. Both are unset while finalizing and on the terminal status the runner writes. A status that `killDownload` or `reconcile` settles keeps the last heartbeat's values.
+- `itemIndex` (1-based) and `itemCount`, when yt-dlp reports a playlist position. `formatProgressLine` prefixes `"2 of 5 · "` only when `itemCount` is above 1.
+- `itemsSkipped` counts items that reached post-processing without downloading anything, which is what an item already on disk looks like. That includes one whose later post-processing then fails (under `--ignore-errors`). An item whose download failed is not counted, and neither is an entry `--download-archive` skips, for which the preset gets no record.
+- `outputPaths` and `outputPath`, `state: "finalizing"` and `stallClockAt`: below.
+
+**Final paths: `outputPaths`.** Each time yt-dlp moves a finished file into place, the path it printed is appended to `outputPaths`, and `outputPath` is the last one. That is one path per playlist item, or per format or time range when one video is downloaded as several. An item already on disk records its path too (yt-dlp still runs its file move for it); an item whose download failed records none. `resolveOutput` is not used, and passing it with this kind is a `validation` error. The fields are written live and kept on a failed or canceled status, so a playlist that fails at item 4 still names items 1 to 3. A path proves nothing about success, which is still the exit code. **Read `outputPaths` before `clearStatus` or `pruneStatuses`**: a history record (`reconcileHistory`) keeps only `outputPath`, the last path.
+
+**`finalizing` pauses the stall clock.** The status reads `finalizing` from yt-dlp's post-processing stage to its file move: the merge of a video's streams, fixups, `--extract-audio`, `--embed-*`, `--recode-video`, and the move into place. Nothing in that span downloads, and a merge can run silent for minutes, so the stall clock is paused there: `stallSeconds` does not abort it, and `isStalled` returns `false` for it. `stallClockAt` on the status is when the clock last restarted: the latest of the last activity, the last wake from machine sleep and the end of the last finalizing span, or the moment of the write itself while finalizing. **`maxSeconds` is not paused.** It stays wall-clock, so a merge, post-processor or file move that hangs is caught only by `maxSeconds`.
+
+The pause covers one download's post-processing, from yt-dlp's `post_process` stage to its file move, and nothing else. A stderr `ERROR:` line, the next download, the video's end or the exit cuts it short. So these run under the ordinary stall clock, and `stallSeconds` can abort them as `stalled`:
+
+- **Work after the file move or after the video:** `--exec after_move:…`, `--use-postprocessor …:when=after_move` (or `after_video`, `playlist`), and `--exec after_video:…` or `--exec playlist:…` from a yt-dlp config file or in a spelling the convenience check below does not reject. Pair it with a generous `stallSeconds`, or none.
+- **Everything before post-processing:** extraction, pre-download processors, subtitle and thumbnail downloads, and the streams themselves, which report progress as they go.
+- **Clips (`--download-sections`).** yt-dlp hands a clip to ffmpeg and reports a single "finished" record when it is done, with no progress before it (witnessed on yt-dlp 2026.12.12). The clip is silent from its start, so with `stallSeconds` set it is aborted as `stalled` once it outlasts it. Leave `stallSeconds` unset for clips.
+- **The conservative miss.** After any `ERROR:` line in a download, that download's post-processing is not paused, even when yt-dlp carries on: an ignored `before_dl` processor failure under `--ignore-errors`, say, or an `ERROR:` line that reaches the runner late, since stdout and stderr are separate pipes read independently. A slow merge after it can be aborted as `stalled`. The next download pauses normally, unless the late `ERROR:` line arrives after that download's start.
+- **Swallowed preset tokens.** An option that takes a value, written just before the preset, takes the preset's first token as that value (`-f` followed by the preset reads `--no-quiet` as a format), and yt-dlp runs without it. What the status shows degrades with the tokens lost: progress can stop or never start, so the status stays `downloading` with stale or zero bytes and no item fields, fails as `stalled` if `stallSeconds` is set, or completes with incomplete fields; without `--no-quiet`, `cleanupIntermediates` has no targets to delete. It never leaks.
+
+**What an abort leaves behind.** This release keeps 0.3.0's process model: a `stalled` or `timeout` abort signals yt-dlp itself, not the processes it started.
+
+- **ffmpeg post-processors can outlive the abort** (witnessed: still running, reparented to PID 1, after yt-dlp exited). The runner records the outcome once yt-dlp's pipes close, so `cleanupOnFailure` and `cleanupIntermediates` can run while that ffmpeg is still writing, and it can recreate a file they just deleted. That takes a `maxSeconds` abort during post-processing, or a `stalled` abort in one of the unpaused cases above.
+- **External downloaders and `--exec` commands hold the status non-terminal.** `--downloader ffmpeg` or `aria2c` (or yt-dlp's own choice for some HLS and live formats) and `--exec` commands inherit yt-dlp's stdout. A survivor keeps the pipe open, so the status stays non-terminal, and cleanup waits, until it exits. The runner's SIGKILL follow-up checks yt-dlp, which is already gone, so it does not end the survivor.
+- **Windows, `yt-dlp.exe`.** The one-file build is a launcher that runs the real yt-dlp as its child. An abort signals the launcher only; the child keeps the pipes, so the status stays non-terminal until it exits, as above. Not witnessed: this was read from the launcher's design, with no Windows machine to hand.
+- **A runner killed alone** leaves the helpers to you. `killDownload` or `reconcile` stops the yt-dlp process by its pid and start time, not what it started.
+- **A user cancel on POSIX is not affected.** `killDownload` signals the runner's process group, which holds yt-dlp and everything it starts. On Windows it walks the tree (`taskkill /T`).
+
+**The stdout guard.** For this kind, stdout never reaches `stdoutPath` as it arrives. The runner splits it into lines and keeps only the preset's item records (not its progress lines): an item's start, its post-processing, its final path and its end. yt-dlp's progress records are parsed and not kept: one per line, they would fill the 1 MiB cap. Every other line is dropped: `-j` JSON, a `--print` from argv or a config file, media written to stdout, and yt-dlp's own human output, which the preset turns on with `--no-quiet` because cleanup needs its `Destination` lines. A line longer than 64 KiB is dropped whole, and no part of it can pass for a record. At the end, the log gets one line, `[N bytes of other stdout not kept]`. Under `--no-quiet` it appears on every real run, so it is no alarm; it says the log is filtered. **This is the leak defense:** no media bytes, info JSON or signed URLs reach `stdoutPath` on disk, whatever spelling, config file or yt-dlp version put them on stdout. The records' format is internal; read the status fields, not the log.
+
+stderr is not filtered. It is captured whole, as for any command, so a URL yt-dlp echoes in an error or under `-v` reaches `stderrPath` and can reach `error.message`. Files yt-dlp writes itself (`--write-info-json`, `--print-to-file`) are your choice and outside the guard.
+
+**Why the preset prints named fields.** Each record names the fields it prints and never prints a whole info dict. Printing `requested_formats` whole was witnessed to print every format's full info, signed media URLs included, and that line would have landed in `stdoutPath`. A template of your own that deliberately puts a URL behind a record's prefix is you spoofing yourself, and the guard does not stop it.
+
+**The convenience check.** Before spawning anything, `startCommand` throws a `validation` error naming the token when:
+
+- `argv` does not contain `ytdlpProgressArgs()` as one contiguous run, or a token after it starts with `-` (the URLs come last);
+- outside that run, `argv` contains, spelled exactly, `--no-progress`, `--progress-template`, `--print`, `-O`, `--print-to-file`, `-j`, `--dump-json`, `-J`, `--dump-single-json`, `--print-json`, `-g`, `--get-url`, `-o -`, `-o-`, `--output -`, `--output=-`, `--concat-playlist` (the preset sets `--concat-playlist never`), or an `--exec` whose value starts `after_video:` or `playlist:` in any letter case, as `--exec V` or `--exec=V`;
+- `resolveOutput` is set (the preset owns the output path), or `cleanupIntermediates` is not a boolean.
+
+It gives an early, clear error for the common mistakes and is not a guarantee: it matches exact spellings only. An abbreviation (`--no-prog`), a short-option cluster (`-qjo x`), or the same option in a yt-dlp config file passes it, and the stdout guard is what holds then. An option written just before the preset can still swallow a preset token (above): that loses progress, never leaks. The preset does not add `--ignore-config`, so your config file (cookies, proxies) keeps working.
+
+**`-o -` fails the run.** With `-o -` (in a spelling the check misses, or from a config file when argv has no `-o`), yt-dlp writes the media to stdout and its prints, the preset's records included, to stderr (witnessed on 2026.12.12). The guard drops the media. A stderr line that begins like one of the preset's records fails the run with `code: "validation"` and the message "yt-dlp wrote the media to stdout (`-o -`); pass a file template.", whatever yt-dlp's exit code. Because stderr is not filtered, yt-dlp's human output, and any URL an extractor prints, is in `stderrPath` for that run.
+
+**The failure reason.** On a failed run, `error.message` ends with yt-dlp's last `ERROR:` line on stderr (its first 4 KiB, color codes removed), not stderr's last line: yt-dlp often follows an error with a warning or a retry notice. With no `ERROR:` line, it falls back to stderr's last line. It never falls back to stdout, which holds nothing but the preset's records. A multi-line error keeps only its `ERROR:` line; the rest is in `stderrPath`.
+
+**Partial downloads: `cleanupIntermediates`.** `cleanupOnFailure` takes a name prefix, and a yt-dlp caller cannot know one: the filename starts with the video's title. `progress: { kind: "ytdlp", cleanupIntermediates: true }` deletes yt-dlp's partial downloads instead. It is off by default, because it deletes files you never named, and a resumable `.part` is worth keeping unless you ask otherwise.
+
+- **When:** exactly when the runner runs `cleanupOnFailure`. After yt-dlp has exited, on a failed run (`stalled` and `timeout` included) or a canceled one, never on success, and before the terminal status is written. When both are set, partials go first.
+- **Which items:** every item that started and never printed its final path. A finished item's files are never touched, even when the run fails later.
+- **Which files:** for each download target `D` yt-dlp announced for such an item (its `[download] Destination:` lines, resolved against the `cwd` you pass): `D.part`, `D.ytdl`, and the files in `D`'s directory named `D.part-Frag<N>` or `D.part-Frag<N>.part`, for any number `N`. A killed HLS download was witnessed leaving exactly `D.part`, `D.ytdl` and `D.part-Frag95.part`. Each is deleted only if it is a regular file. Deletions that fail are counted into one line on `stderrPath`; no path is written anywhere.
+- **What stays:** `D` itself, which is a complete stream (`Title.f137.mp4`) when the failure came after that stream finished, and which `--keep-video` asks yt-dlp to keep; any `.temp.` file a post-processor left; any post-processor output; every file of a finished item; and anything that is not a regular file, such as a symlink or a directory.
+- **It also deletes a `.part` resumed from an earlier attempt.** That is what the option asks for: the retry starts over.
+- **A dead runner leaves the partials.** The list of targets lives only in the runner's memory, so when `killDownload` or `reconcile` finishes a run whose runner died, they are not deleted, as in 0.3.0.
+- A forged `Destination` line (your own `--print` made to look like one, or a title with an embedded newline printed by `--parse-metadata`) can name only a file of this `.part` family.
 
 ## Design notes
 
@@ -229,7 +316,7 @@ status    writeStatus · readStatus · listStatuses · watchStatus · pruneStatu
           isAlive · isStalled · isTerminal · isCommandStatus · commandLogPaths
           acquireLease · releaseLease
 detach    startDownload · killDownload · reconcile · runnerPath
-command   startCommand
+command   startCommand · ytdlpProgressArgs
 curl      buildCurlConfig · parseCurlMeter · parseWriteOut · classifyCurlFailure
 ```
 
@@ -266,9 +353,9 @@ A failed or cancelled attempt leaves a `.part` only when it holds bytes the file
 
 **Never put a signed URL in `meta`.** It is persisted to the status file. Store an identifier you can re-resolve from instead.
 
-**`startCommand`'s `argv` is world-readable.** The package keeps its own secrets out of argv, but it cannot redesign someone else's command line: everything in `argv` is visible to every process on the machine through `ps`. Pass a credential through `env`, which reaches the runner over a pipe like the rest of its payload, or through a `0600` file the command reads. Whatever the command itself prints is another matter: stdout and stderr are captured verbatim to the `0600` logs, and on failure the last stderr line (or the last stdout line, when stderr is empty) goes into `error.message`, so a command that echoes its token puts it on disk.
+**`startCommand`'s `argv` is world-readable.** The package keeps its own secrets out of argv, but it cannot redesign someone else's command line: everything in `argv` is visible to every process on the machine through `ps`. Pass a credential through `env`, which reaches the runner over a pipe like the rest of its payload, or through a `0600` file the command reads. Whatever the command itself prints is another matter: stdout and stderr are captured verbatim to the `0600` logs, and on failure the last stderr line (or the last stdout line, when stderr is empty) goes into `error.message`, so a command that echoes its token puts it on disk. With the [yt-dlp](#yt-dlp) preset, stdout keeps only the preset's item records (not its progress lines), but stderr is still captured whole, and `error.message` takes yt-dlp's last `ERROR:` line.
 
-**Narrow a status on `transport` before reading its paths.** `DownloadStatus` is `CurlStatus | CommandStatus`. A `CommandStatus` has no `partPath`, and an `outputPath` only when one was resolved; code written against 0.2.x that reads `status.outputPath` as a `string` no longer compiles, and the fix is a `status.transport === "command"` check. An extension that never calls `startCommand` never has a command status in its status directory.
+**Narrow a status on `transport` before reading its paths.** `DownloadStatus` is `CurlStatus | CommandStatus`. A `CommandStatus` has no `partPath`, and an `outputPath` only when one was resolved (or, with the [yt-dlp](#yt-dlp) preset, once yt-dlp printed a final path, alongside `outputPaths`; that preset also writes `itemIndex` and `itemCount` from an item's start, and `itemsSkipped` from the first heartbeat); code written against 0.2.x that reads `status.outputPath` as a `string` no longer compiles, and the fix is a `status.transport === "command"` check. An extension that never calls `startCommand` never has a command status in its status directory.
 
 **Validating `outputPath` is yours.** Layer A writes to the path you hand it, and does not check that the path lands where you meant. That is deliberate — the user picks the download location, and a library that overrode it would be wrong more often than right — but it means a path you derived from anything untrusted is your problem, not the library's. A `Content-Disposition` filename, an API-supplied name, or a title pulled from a page can all contain `../` or a path separator, and a symlink in the destination directory can redirect the final rename after your own check passed.
 

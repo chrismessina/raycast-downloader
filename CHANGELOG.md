@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.4.0
+
+**A yt-dlp progress preset.** `startCommand({ argv: [ytdlp, …yourOptions, ...ytdlpProgressArgs(), …urls],
+progress: { kind: "ytdlp" } })` reads what yt-dlp prints and writes it to the status: bytes and a
+total summed across the current item's streams, `item N of M` for a playlist, the current
+stream's speed and an ETA from the item's total, every final path yt-dlp printed, and
+`state: "finalizing"` from yt-dlp's post-processing stage to its file move, with the stall clock
+paused for that span. The failure reason is yt-dlp's last `ERROR:` line. Success is still the exit
+code. See the README section "yt-dlp", which also states what the stall pause does not cover
+and what an abort can leave behind.
+
+- **`ytdlpProgressArgs()`**, exported from the root and from `./command`: the yt-dlp arguments the
+  preset needs. Their output format is internal.
+- **`progress: { kind: "ytdlp", cleanupIntermediates?: boolean }`** joins `CommandProgress`.
+  `cleanupIntermediates` (default `false`) deletes yt-dlp's partial downloads (`.part`, `.ytdl`,
+  `.part-Frag<N>`) for items that never finished, on a failed or canceled run.
+- **The stdout guard.** For this kind only, `stdoutPath` keeps the preset's item records (not its progress lines) and one
+  `[N bytes of other stdout not kept]` line. Everything else on stdout (media from `-o -`, `-j`
+  JSON, a stray `--print`, yt-dlp's human output) is dropped before it reaches disk. stderr is
+  captured whole, as before.
+- **Validation.** `startCommand` rejects, as `validation`, an `argv` without the preset as one
+  contiguous run, a flag after it, a few exact spellings that break it (`--print`, `-j`, `-o -`,
+  `--concat-playlist`, `--exec after_video:…`, and others), `resolveOutput` with this kind, and a
+  non-boolean `cleanupIntermediates`. A run in which yt-dlp sent its prints to stderr (what `-o -`
+  does) fails as `validation` whatever the exit code.
+
+**New optional status fields.** `CommandStatus` gains `itemIndex`, `itemCount`, `itemsSkipped` and
+`outputPaths`, written only by the yt-dlp preset, which also sets `outputPath` (the last final
+path) while the run is still going and keeps it on a failed or canceled status. `StatusBase` gains
+`stallClockAt`, when the stall clock last restarted. The command runner writes it for every
+progress kind; curl statuses and statuses written by an older runner do not have it. No schema
+bump: readers already ignore unknown fields.
+
+**`formatProgressLine` takes `itemIndex`, `itemCount` and `state`.** With `itemCount` above 1 it
+prefixes `"2 of 5 · "`, and with `state: "finalizing"` it returns `"Finalizing…"` (after the
+prefix) instead of the byte counts. Passing a status straight in picks them up. A caller that
+builds the input itself and passes none of the three gets exactly the line it got before.
+
+**Visible change for callers that pass a status straight in** (as in `formatProgressLine(s)`, the
+README's own example): a status carries `state`, so a curl download now reads `"Finalizing…"`
+during its verify-and-rename instead of the byte line it showed before. That is intended; to keep
+the old line, pass the fields without `state`.
+
+**Behavior change: `isStalled` returns `false` for any `finalizing` status**, from every transport,
+including curl's and statuses written by older runners. Curl's finalizing is verify-and-rename and
+moves no bytes, so "stalled" never described it. Otherwise `isStalled` reads `stallClockAt` when
+present, then `lastByteAt`, then `startedAt`, so a command status from this runner now agrees with
+the runner's own stall check, wake from machine sleep included. A status that is not finalizing and has no
+`stallClockAt` gets the same answer as before.
+
+Consumer notice, as in 0.3.0: the runner and the package must come from the same release. An
+extension that commits a copy of the runner must re-copy it to use the preset. A 0.3.x runner has
+no `ytdlp` branch: it reports no progress for the run and captures its stdout raw, without the guard. It never
+advances `lastByteAt` for such a run either, so with `stallSeconds` set every run that outlasts
+`stallSeconds` fails as `stalled`.
+
 ## 0.3.0
 
 **`startCommand` detaches a command the package does not own.** A tool like `ipatool` never exposes

@@ -52,7 +52,65 @@ it captures stdout and stderr to files the caller reads afterward.
 
 A foreign command's [status file](#status-file) has its own shape. It carries no partial file,
 because the package never writes one, and an output path only when one was found after the command
-succeeded. Code that reads a status checks which kind it is before reading its paths.
+succeeded. The yt-dlp preset is the exception: it writes each item's final path as yt-dlp reports
+it, while the command is still running, and keeps those paths when the command then fails, so a
+path there does not prove the run succeeded. Code that reads a status checks which kind it is
+before reading its paths.
+
+## Adapter
+
+The part of the package that understands one particular [foreign command](#foreign-command) well
+enough to report its progress from what it prints, instead of from file sizes.
+
+An adapter has two halves that must agree: the arguments the caller adds to the command so that it
+prints a small set of records in a format the package owns, and the parser that reads those
+records back in the [runner](#runner). The format belongs to the adapter, not to the caller: the
+caller is given the arguments, never the line shapes, so the two halves can change together.
+
+Owning the format is also what makes the captured standard output safe to keep. Only the adapter's
+own records are written to disk; every other line the command prints there is counted and dropped,
+because a command run with arbitrary options can print media, metadata or signed links. Its error
+output is kept whole, as for any foreign command. Success is
+still the command's exit code: an adapter improves what is shown, not what is proven.
+
+## Progress event
+
+One fact an [adapter](#adapter)'s parser read from a command's output: an item started, a stream
+reached a byte count, a stream finished, post-processing began, a final file was put in place, an
+item ended, or an error line appeared.
+
+While the command runs, events are the only way its displayed progress changes. A single reducer applies them, in order, to
+the state the status reports, so no other code decides what the user sees. The counts an event
+carries are absolute, not increments: a stream that reports the same count twice changes no count,
+and a stream that restarts overwrites its own count, so a repeated or retried line cannot
+double-count bytes.
+
+## Stall clock
+
+The time from which "no progress for too long" is measured, for a transfer whose caller set a
+stall limit.
+
+It is not the same as the time bytes last moved, and the difference is the point. In the runner
+that runs a foreign command, the clock restarts on progress that runner recognizes: a watched
+file's size or mtime changing; a count parsed from stdout changing; and for the yt-dlp preset, a
+stream's reported count changing, an item starting, a stream finishing, post-processing starting,
+a final path or an item ending. yt-dlp's human-readable lines and its stderr do not count. That
+runner also restarts the clock when the machine wakes from sleep, since time asleep is not a stall,
+and when a quiet phase that was expected to be quiet ends. During such a phase (merging and
+post-processing, where nothing downloads) the clock is paused entirely. A wall-clock limit, where
+one is set, is not paused by any of this, so work that hangs inside a paused phase is caught only
+by that limit.
+
+A curl download (`startDownload`) has none of that. Its stall limit is curl's own throughput
+watchdog (`--speed-limit`/`--speed-time`), which aborts a transfer that stays below a byte rate.
+Its status writes no `stallClockAt`, so `isStalled` reads `lastByteAt`, which advances only when
+the byte count grows and never restarts on wake: asked of a curl status, it counts time asleep as
+a stall. Only its
+`finalizing` (verify and rename) is exempt.
+
+The runner that runs a foreign command records when its clock last restarted on the
+[status file](#status-file), so that a reader asking "is this stalled?" reaches the same answer as
+the runner, rather than recomputing it from a different timestamp.
 
 ## Partial file
 
