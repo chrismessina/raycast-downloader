@@ -15,11 +15,13 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, resolve } from "node:path";
 
 import { removeMatches, sampleFiles, type FileMatch } from "./command-files";
 import { notify, type NotifyOption } from "./notify";
+import { initialProgressState, progressSnapshot, reduceProgress, type ProgressEvent } from "./progress-events";
 import { isTerminal, processStartTimeMs, writeStatus, type CommandStatus } from "./status";
+import { createYtdlpParser, removePartialDownloads } from "./ytdlp";
 
 export type CommandProgress =
   | {
@@ -160,6 +162,91 @@ class CappedLog {
   }
 }
 
+/**
+ * Frames a byte stream into lines, for the `ytdlp` branch. Bytes first, then
+ * lines: `\n` ends a line and a `\r` right before it is stripped; a bare `\r`
+ * is content. Lines are decoded only after framing, so a multi-byte character
+ * split across chunks survives, and every count is in SOURCE bytes.
+ *
+ * A line longer than `max` bytes is overflowed. In `"drop"` mode it is never
+ * emitted (`line` is `undefined`), and nothing from it, not even its tail,
+ * can start a new line: everything through its `\n` goes with it. That is the
+ * difference from the bounded buffer the `stdoutPattern` branch keeps, whose
+ * retained suffix of an overlong line could begin with a protocol prefix. In
+ * `"truncate"` mode its first `max` bytes are emitted instead.
+ */
+class LineFramer {
+  private parts: Buffer[] = [];
+  private kept = 0;
+  private source = 0;
+  private overflowed = false;
+
+  constructor(
+    private readonly max: number,
+    private readonly mode: "drop" | "truncate",
+    private readonly onLine: (line: Buffer | undefined, sourceBytes: number) => void,
+  ) {}
+
+  push(chunk: Buffer): void {
+    let start = 0;
+    while (start < chunk.length) {
+      const newline = chunk.indexOf(0x0a, start);
+      this.take(chunk.subarray(start, newline === -1 ? chunk.length : newline));
+      if (newline === -1) return;
+      this.source += 1;
+      this.emit(true);
+      start = newline + 1;
+    }
+  }
+
+  /** The unterminated last line, under the same overflow rule. */
+  end(): void {
+    if (this.source > 0) this.emit(false);
+  }
+
+  private take(piece: Buffer): void {
+    this.source += piece.length;
+    if (this.overflowed) return;
+    // One byte of slack: a `\r` before the `\n` is not content.
+    const room = this.max + 1 - this.kept;
+    if (piece.length <= room) {
+      this.parts.push(piece);
+      this.kept += piece.length;
+      return;
+    }
+    this.overflowed = true;
+    if (this.mode === "truncate") {
+      this.parts.push(piece.subarray(0, room));
+      this.kept += room;
+    } else {
+      this.parts = [];
+      this.kept = 0;
+    }
+  }
+
+  private emit(terminated: boolean): void {
+    let line: Buffer | undefined = Buffer.concat(this.parts, this.kept);
+    if (!this.overflowed && terminated && line[line.length - 1] === 0x0d) line = line.subarray(0, -1);
+    if (line.length > this.max) line = this.mode === "truncate" ? line.subarray(0, this.max) : undefined;
+    if (this.overflowed && this.mode === "drop") line = undefined;
+    const sourceBytes = this.source;
+    this.parts = [];
+    this.kept = 0;
+    this.source = 0;
+    this.overflowed = false;
+    this.onLine(line, sourceBytes);
+  }
+}
+
+/** The stdout guard's longest admissible line. */
+const YTDLP_STDOUT_LINE_MAX = 64 * 1024;
+/** How much of each stderr line the `ERROR:` tracker reads. */
+const YTDLP_STDERR_LINE_MAX = 4 * 1024;
+/** The only stdout lines that reach `stdoutPath` for `kind: "ytdlp"`. `RDL1 P` is parsed, never logged. */
+const YTDLP_LOGGED = ["RDL1 B ", "RDL1 Q ", "RDL1 M ", "RDL1 E "];
+/** ANSI CSI sequences: yt-dlp colors `ERROR:` when a config forces color. */
+const ANSI_CSI = /\x1b\[[0-?]*[ -/]*[@-~]/g;
+
 export function runCommand(payload: CommandRunnerPayload): void {
   const startedAt = Date.now();
   // The OS process creation time, which is what every identity check compares
@@ -167,6 +254,7 @@ export function runCommand(payload: CommandRunnerPayload): void {
   const startedAtMs = processStartTimeMs(process.pid) ?? startedAt;
   const watchFiles = payload.progress?.kind === "watchFiles" ? payload.progress : undefined;
   const pattern = payload.progress?.kind === "stdoutPattern" ? new RegExp(payload.progress.pattern) : undefined;
+  const ytdlp = payload.progress?.kind === "ytdlp" ? payload.progress : undefined;
 
   let status: CommandStatus = {
     schema: 2,
@@ -295,8 +383,92 @@ export function runCommand(payload: CommandRunnerPayload): void {
     if (Number.isFinite(total) && total > 0) totalBytes = total;
   };
 
+  // ── `kind: "ytdlp"` ──────────────────────────────────────────────────────
+  //
+  // The reducer owns the displayed figures. The runner keeps what the reducer
+  // does not: the stall clock's `lastByteAt`, the items for cleanup, the
+  // stdout guard's dropped count and the stderr tracker's last `ERROR:`.
+  let progressState = initialProgressState();
+  const parseYtdlpLine = createYtdlpParser();
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  /** Each stream's last reported count: a repeated identical `P` is not activity. */
+  let streamCounts = new Map<string, number>();
+  /** One entry per `B`: the destinations it announced, and whether it printed `M`. */
+  const items: { destinations: Set<string>; finished: boolean }[] = [];
+  let stdoutDropped = 0;
+  let lastErrorLine: string | undefined;
+  /** A stderr line beginning `RDL1 `: yt-dlp routed its prints to stderr, which `-o -` does. */
+  let protocolOnStderr = false;
+
+  const applyEvent = (event: ProgressEvent): void => {
+    progressState = reduceProgress(progressState, event);
+    switch (event.type) {
+      case "bytes":
+        if (streamCounts.get(event.stream) !== event.downloaded) lastByteAt = Date.now();
+        streamCounts.set(event.stream, event.downloaded);
+        return;
+      case "error-line":
+        return;
+      case "item-start":
+        streamCounts = new Map();
+        items.push({ destinations: new Set(), finished: false });
+        break;
+      case "stream-finished":
+        streamCounts.set(event.stream, event.downloaded);
+        break;
+      case "item-output":
+        if (items.length > 0) items[items.length - 1].finished = true;
+        break;
+      default:
+        break;
+    }
+    // `B`, `Q`, `finished`, `M` and `E` are all activity.
+    lastByteAt = Date.now();
+  };
+
+  const stdoutFramer = new LineFramer(YTDLP_STDOUT_LINE_MAX, "drop", (bytes, sourceBytes) => {
+    if (bytes === undefined) {
+      stdoutDropped += sourceBytes;
+      return;
+    }
+    const line = decoder.decode(bytes);
+    const parsed = parseYtdlpLine(line);
+    for (const event of parsed.events) applyEvent(event);
+    // A destination before the first `B` belongs to no item, and one after an
+    // item's `M` is never cleaned up: both are left alone.
+    if (parsed.destination !== undefined && items.length > 0) {
+      items[items.length - 1].destinations.add(resolve(payload.cwd ?? process.cwd(), parsed.destination));
+    }
+    if (YTDLP_LOGGED.some((prefix) => line.startsWith(prefix))) stdoutLog.push(Buffer.from(`${line}\n`));
+    else stdoutDropped += sourceBytes;
+  });
+
+  const stderrFramer = new LineFramer(YTDLP_STDERR_LINE_MAX, "truncate", (bytes) => {
+    const line = decoder.decode(bytes ?? Buffer.alloc(0)).replace(ANSI_CSI, "");
+    if (line.startsWith("RDL1 ")) protocolOnStderr = true;
+    if (line.startsWith("ERROR:")) {
+      lastErrorLine = line;
+      applyEvent({ type: "error-line" });
+    }
+  });
+
+  /** Frame the unterminated last lines and close the stdout log's account. Idempotent. */
+  let drained = false;
+  const drainYtdlp = (): void => {
+    if (!ytdlp || drained) return;
+    drained = true;
+    stdoutFramer.end();
+    stderrFramer.end();
+    if (stdoutDropped > 0) stdoutLog.push(Buffer.from(`[${stdoutDropped} bytes of other stdout not kept]\n`));
+  };
+
   let stdoutLine = "";
   child.stdout?.on("data", (chunk: Buffer) => {
+    if (ytdlp) {
+      // Never the raw chunk: media, info JSON and signed URLs must not reach disk.
+      stdoutFramer.push(chunk);
+      return;
+    }
     stdoutLog.push(chunk);
     if (!pattern) return;
     stdoutLine += chunk.toString("utf8");
@@ -306,7 +478,10 @@ export function runCommand(payload: CommandRunnerPayload): void {
     if (stdoutLine.length > 65_536) stdoutLine = stdoutLine.slice(-4096);
     for (const line of lines) parseProgressLine(line);
   });
-  child.stderr?.on("data", (chunk: Buffer) => stderrLog.push(chunk));
+  child.stderr?.on("data", (chunk: Buffer) => {
+    stderrLog.push(chunk);
+    if (ytdlp) stderrFramer.push(chunk);
+  });
 
   let canceled = false;
   let aborted: { code: "stalled" | "timeout"; message: string } | undefined;
@@ -338,6 +513,32 @@ export function runCommand(payload: CommandRunnerPayload): void {
   let lastTick = Date.now();
   let wokeAt = 0;
 
+  /**
+   * The progress figures for the active branch, written by every heartbeat and
+   * by every terminal path. The stall clock is paused while finalizing (`Q` to
+   * `M`): it reads `now` there. Otherwise it is the later of the last activity
+   * and the last wake from machine sleep.
+   */
+  const snapshot = (now: number): Partial<CommandStatus> & { stallClockAt: number } => {
+    if (!ytdlp) return { bytesDownloaded: highWater, totalBytes, lastByteAt, stallClockAt: Math.max(lastByteAt, wokeAt) };
+    const progress = progressSnapshot(progressState);
+    const paths = progress.outputPaths;
+    return {
+      state: progress.finalizing ? "finalizing" : "downloading",
+      bytesDownloaded: progress.bytesDownloaded,
+      totalBytes: progress.totalBytes,
+      speedBytesPerSec: progress.speedBytesPerSec,
+      etaSeconds: progress.etaSeconds,
+      itemIndex: progress.itemIndex,
+      itemCount: progress.itemCount,
+      itemsSkipped: progress.itemsSkipped,
+      outputPaths: paths.length > 0 ? paths : undefined,
+      outputPath: paths.length > 0 ? paths[paths.length - 1] : undefined,
+      lastByteAt,
+      stallClockAt: progress.finalizing ? now : Math.max(lastByteAt, wokeAt),
+    };
+  };
+
   const heartbeat = setInterval(() => {
     if (isTerminal(status.state)) return;
     sample();
@@ -346,15 +547,15 @@ export function runCommand(payload: CommandRunnerPayload): void {
     const now = Date.now();
     if (now - lastTick > SLEEP_GAP_MS) wokeAt = now;
     lastTick = now;
-    const quietSince = Math.max(lastByteAt, wokeAt);
-    if (!aborted && payload.stallSeconds !== undefined && now - quietSince > payload.stallSeconds * 1000) {
+    const current = snapshot(now);
+    if (!aborted && payload.stallSeconds !== undefined && now - current.stallClockAt > payload.stallSeconds * 1000) {
       aborted = { code: "stalled", message: `No progress for ${payload.stallSeconds} seconds.` };
       stopChild();
     } else if (!aborted && payload.maxSeconds !== undefined && now - startedAt > payload.maxSeconds * 1000) {
       aborted = { code: "timeout", message: `Did not finish within ${payload.maxSeconds} seconds.` };
       stopChild();
     }
-    persist({ bytesDownloaded: highWater, totalBytes, lastByteAt });
+    persist(current);
   }, HEARTBEAT_MS);
 
   /**
@@ -365,15 +566,26 @@ export function runCommand(payload: CommandRunnerPayload): void {
   const finish = (next: Partial<CommandStatus>, cleanup: boolean): void => {
     settled = true;
     clearInterval(heartbeat);
+    drainYtdlp();
     stdoutLog.flush(true);
     stderrLog.flush(true);
+    if (cleanup && ytdlp?.cleanupIntermediates) {
+      // Partials first, then the caller's own spec. Only items that never
+      // printed `M`: a finished item's files are the caller's.
+      const failures = removePartialDownloads(items.filter((item) => !item.finished).flatMap((item) => [...item.destinations]));
+      if (failures > 0) {
+        stderrLog.push(Buffer.from(`[${failures} partial download file(s) could not be deleted]\n`));
+        stderrLog.flush(true);
+      }
+    }
     if (cleanup) removeMatches(payload.cleanupOnFailure);
     // The progress figures too: a heartbeat writes them, and a run shorter
     // than one, or the last moments of any run, would otherwise end without.
+    // The outcome goes last, over the snapshot's own state.
+    const now = Date.now();
     persist({
-      finishedAt: Date.now(),
-      totalBytes,
-      lastByteAt,
+      finishedAt: now,
+      ...snapshot(now),
       speedBytesPerSec: undefined,
       etaSeconds: undefined,
       ...next,
@@ -410,6 +622,7 @@ export function runCommand(payload: CommandRunnerPayload): void {
     sample();
     // A last record with no line terminator is still a record.
     if (pattern && stdoutLine) parseProgressLine(stdoutLine);
+    drainYtdlp();
     const exit = {
       ...(exitCode !== null ? { exitCode } : {}),
       ...(signal !== null ? { exitSignal: signal } : {}),
@@ -417,8 +630,17 @@ export function runCommand(payload: CommandRunnerPayload): void {
 
     if (canceled) {
       // Silent, like curl's: the user did this.
-      finish({ state: "cancelled", bytesDownloaded: highWater, ...exit }, true); // us-english-ok: API state
+      finish({ state: "cancelled", ...exit }, true); // us-english-ok: API state
       process.exit(0);
+    }
+
+    // `-o -`: yt-dlp sends its prints to stderr and the media to stdout, which
+    // the guard drops. Whatever the exit code, nothing usable was recorded.
+    if (ytdlp && protocolOnStderr) {
+      const message = "yt-dlp wrote the media to stdout (`-o -`); pass a file template.";
+      finish({ state: "failed", error: { code: "validation", message }, ...exit }, true);
+      notify(payload.notifyOnFinish, "Download Failed", `${payload.filename} — ${message}`);
+      process.exit(1);
     }
 
     const succeeded = !aborted && signal === null && (payload.successExitCodes ?? [0]).includes(exitCode ?? -1);
@@ -426,13 +648,15 @@ export function runCommand(payload: CommandRunnerPayload): void {
       const name = basename(payload.argv[0]);
       // stderr first. A tool that reports errors as structured output (ipatool
       // with `--format json`) leaves stderr empty, and its reason is on stdout.
-      const reason = stderrLog.lastLine() ?? stdoutLog.lastLine();
+      // yt-dlp: its last `ERROR:` line, which warnings and retry notices often
+      // follow; its stdout log holds nothing but protocol, so no fallback there.
+      const reason = ytdlp ? (lastErrorLine ?? stderrLog.lastLine()) : (stderrLog.lastLine() ?? stdoutLog.lastLine());
       const message =
         (aborted?.message ??
           (signal !== null ? `${name} was stopped by ${signal}.` : `${name} exited with code ${exitCode}.`)) +
         (reason ? ` ${reason}` : "");
       finish(
-        { state: "failed", bytesDownloaded: highWater, error: { code: aborted?.code ?? "unknown", message }, ...exit },
+        { state: "failed", error: { code: aborted?.code ?? "unknown", message }, ...exit },
         true,
       );
       notify(payload.notifyOnFinish, "Download Failed", `${payload.filename} — ${message}`);
@@ -457,8 +681,7 @@ export function runCommand(payload: CommandRunnerPayload): void {
     finish(
       {
         state: "completed",
-        bytesDownloaded: output?.size ?? highWater,
-        ...(output ? { outputPath: output.path } : {}),
+        ...(output ? { bytesDownloaded: output.size, outputPath: output.path } : {}),
         ...exit,
       },
       false,

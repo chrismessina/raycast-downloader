@@ -2,6 +2,9 @@
 // that turns those lines into reducer events. Runs inside the detached runner, so it may
 // import only `node:*` and local modules. The line format is internal, not public API.
 
+import { lstatSync, readdirSync, unlinkSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+
 import type { ProgressEvent } from "./progress-events.js";
 
 /** What one stdout line yields. `destination` is the raw text of a `[download] Destination: ` line. */
@@ -138,4 +141,44 @@ export function createYtdlpParser(): (line: string) => YtdlpLineResult {
         return none();
     }
   };
+}
+
+/**
+ * Delete yt-dlp's partial downloads for each absolute destination `D`: `D.part`, `D.ytdl`, and
+ * the entries of `dirname(D)` named `basename(D)` + `.part-Frag<digits>`, optionally + `.part`.
+ * Each is deleted only if `lstat` says it is a regular file (never a symlink or a directory).
+ * `D` itself is never touched: it is a complete stream the caller may keep. A candidate that
+ * does not exist is not a failure. Returns how many candidates could not be checked or deleted.
+ */
+export function removePartialDownloads(destinations: Iterable<string>): number {
+  let failures = 0;
+  const remove = (path: string): void => {
+    try {
+      if (!lstatSync(path).isFile()) return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") failures += 1;
+      return;
+    }
+    try {
+      unlinkSync(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") failures += 1;
+    }
+  };
+  for (const destination of destinations) {
+    remove(`${destination}.part`);
+    remove(`${destination}.ytdl`);
+    const base = basename(destination);
+    const fragment = /^\.part-Frag\d+(\.part)?$/;
+    let names: string[] = [];
+    try {
+      names = readdirSync(dirname(destination));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") failures += 1;
+    }
+    for (const name of names) {
+      if (name.startsWith(base) && fragment.test(name.slice(base.length))) remove(join(dirname(destination), name));
+    }
+  }
+  return failures;
 }
