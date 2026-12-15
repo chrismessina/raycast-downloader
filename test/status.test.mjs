@@ -185,6 +185,36 @@ test("isStalled keys off lastByteAt, not heartbeatAt", () => {
   assert.equal(isStalled(healthy, 60_000, now), false);
 });
 
+test("isStalled is false while finalizing, for a curl status and a command status", () => {
+  const now = Date.now();
+  const old = now - 600_000;
+  const curl = baseStatus({ state: "finalizing", lastByteAt: old, startedAt: old });
+  assert.equal(isStalled(curl, 60_000, now), false);
+  const command = baseStatus({
+    schema: 2,
+    transport: "command",
+    state: "finalizing",
+    lastByteAt: old,
+    stallClockAt: old,
+    startedAt: old,
+  });
+  assert.equal(isStalled(command, 60_000, now), false);
+});
+
+test("isStalled honors stallClockAt over lastByteAt, and a status without it gives the old answer", () => {
+  const now = Date.now();
+  // Bytes stopped long ago, but the clock restarted a second ago (a wake, or the end of finalizing).
+  const restarted = baseStatus({ lastByteAt: now - 600_000, stallClockAt: now - 1_000, startedAt: now - 600_000 });
+  assert.equal(isStalled(restarted, 60_000, now), false);
+  // Recent bytes, but the clock says the silence is old: the clock wins.
+  const silent = baseStatus({ lastByteAt: now - 1_000, stallClockAt: now - 600_000 });
+  assert.equal(isStalled(silent, 60_000, now), true);
+  // No stallClockAt: lastByteAt, then startedAt, exactly as before.
+  assert.equal(isStalled(baseStatus({ lastByteAt: now - 600_000, startedAt: now - 600_000 }), 60_000, now), true);
+  assert.equal(isStalled(baseStatus({ lastByteAt: undefined, startedAt: now - 1_000 }), 60_000, now), false);
+  assert.equal(isStalled(baseStatus({ lastByteAt: undefined, startedAt: now - 600_000 }), 60_000, now), true);
+});
+
 test("a terminal download is never considered stalled", () => {
   const now = Date.now();
   const done = baseStatus({ state: "completed", lastByteAt: now - 10_000_000 });

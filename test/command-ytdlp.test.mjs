@@ -11,7 +11,7 @@ import { describe, test } from "node:test";
 
 import { startCommand } from "../dist/command.js";
 import { killDownload } from "../dist/detach.js";
-import { readStatus } from "../dist/status.js";
+import { isStalled, readStatus } from "../dist/status.js";
 import { ytdlpProgressArgs } from "../dist/ytdlp.js";
 
 const replay = fileURLToPath(new URL("./fixtures/ytdlp-replay.mjs", import.meta.url));
@@ -660,6 +660,49 @@ test("speed and ETA appear in a downloading heartbeat and are unset while finali
     assert.equal(finalizing.speedBytesPerSec, undefined);
     assert.equal(finalizing.etaSeconds, undefined);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Uses `kind: "ytdlp"` with the replay fixture: it persists `stallClockAt`, which is
+// the field the exported `isStalled` reads, and the fixture's sleeps give the
+// silence a wake test needs. The existing watchFiles wake test covers the
+// runner's abort decision for that kind; this one adds the ytdlp kind and the
+// exported check.
+test("a machine sleep longer than stallSeconds neither aborts the run nor reads as stalled on wake", async () => {
+  const dir = tempDir();
+  let ticket;
+  try {
+    ticket = await startCommand(
+      ytdlp(
+        dir,
+        "wake",
+        [B({ format_id: "1", filesize_approx: 1000 }), P("1", 100, 1000), sleep(2500), P("1", 500, 1000), F("1", 1000), Q, M("/tmp/x/a.mp4"), E],
+        { stallSeconds: 2 },
+      ),
+    );
+    assert.ok(await until(() => (readStatus("wake", dir)?.bytesDownloaded ?? 0) >= 100));
+    const { commandPid } = readStatus("wake", dir);
+    // Sleep: freeze the runner and the command, longer than stallSeconds.
+    process.kill(-ticket.pid, "SIGSTOP");
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+    const wokeAt = Date.now();
+    // Wake the runner alone. Its first tick lands before the command has written
+    // again, which is the moment a wall-clock stall check fires.
+    process.kill(ticket.pid, "SIGCONT");
+    assert.ok(await until(() => (readStatus("wake", dir)?.heartbeatAt ?? 0) > wokeAt, 3000), "no heartbeat after the wake");
+    const afterWake = readStatus("wake", dir);
+    assert.equal(afterWake.state, "downloading", JSON.stringify(afterWake));
+    assert.equal(isStalled(afterWake, 2000), false, `stallClockAt ${afterWake.stallClockAt}, lastByteAt ${afterWake.lastByteAt}`);
+    process.kill(commandPid, "SIGCONT");
+    const status = await settled("wake", dir);
+    assert.equal(status.state, "completed", `stopped as ${status.error?.code}: ${status.error?.message}`);
+  } finally {
+    try {
+      if (ticket) process.kill(-ticket.pid, "SIGCONT");
+    } catch {
+      // Already gone.
+    }
     rmSync(dir, { recursive: true, force: true });
   }
 });

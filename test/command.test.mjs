@@ -277,6 +277,39 @@ test("reconcile fails an abandoned command, and never completes it", async () =>
   }
 });
 
+// Pinned guard (Rule 1): a `finalizing` command status proves nothing, so a dead
+// runner still reconciles to `failed`. Green before and after the isStalled change.
+test("reconcile fails a seeded schema-2 finalizing command status whose runner is gone", () => {
+  const dir = tempDir();
+  try {
+    const now = Date.now();
+    writeStatus(
+      {
+        schema: 2,
+        transport: "command",
+        id: "finalizing-dead",
+        pid: 2_000_000_000, // not a live pid
+        startedAtMs: 1, // cannot match any real process start
+        state: "finalizing",
+        filename: "a.mp4",
+        bytesDownloaded: 100,
+        startedAt: now,
+        heartbeatAt: now,
+        lastByteAt: now,
+        stallClockAt: now,
+        stdoutPath: join(dir, "finalizing-dead.stdout"),
+        stderrPath: join(dir, "finalizing-dead.stderr"),
+      },
+      dir,
+    );
+    const reconciled = reconcile(readStatus("finalizing-dead", dir), dir);
+    assert.equal(reconciled.state, "failed");
+    assert.equal(readStatus("finalizing-dead", dir).state, "failed");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("50 MB of stderr is capped, keeping the head and the tail", async () => {
   const dir = tempDir();
   try {

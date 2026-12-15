@@ -548,10 +548,18 @@ export function processStartTimeMs(pid: number): number | undefined {
   }
 }
 
-/** A transfer whose process lives but whose bytes have stopped moving. */
+/**
+ * A transfer whose process lives but whose bytes have stopped moving.
+ *
+ * Never while `finalizing`, whichever transport wrote it: that is verify-and-rename
+ * for curl and merge/post-process work for a command, and neither moves bytes.
+ * Otherwise the clock is `stallClockAt` (a command runner's, which also restarts
+ * on wake and at the end of finalizing), then `lastByteAt`, then `startedAt`.
+ */
 export function isStalled(status: DownloadStatus, stallAfterMs: number, now = Date.now()): boolean {
   if (isTerminal(status.state)) return false;
-  const last = status.lastByteAt ?? status.startedAt;
+  if (status.state === "finalizing") return false;
+  const last = status.stallClockAt ?? status.lastByteAt ?? status.startedAt;
   return now - last > stallAfterMs;
 }
 
