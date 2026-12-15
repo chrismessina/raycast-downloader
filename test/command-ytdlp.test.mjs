@@ -690,16 +690,22 @@ test("a machine sleep longer than stallSeconds neither aborts the run nor reads 
     // Wake the runner alone. Its first tick lands before the command has written
     // again, which is the moment a wall-clock stall check fires.
     process.kill(ticket.pid, "SIGCONT");
-    assert.ok(await until(() => (readStatus("wake", dir)?.heartbeatAt ?? 0) > wokeAt, 3000), "no heartbeat after the wake");
+    const beat = await until(() => (readStatus("wake", dir)?.heartbeatAt ?? 0) > wokeAt, 3000);
+    // Wake the command at once: the runner's own abort re-arms at wokeAt + stallSeconds.
+    process.kill(commandPid, "SIGCONT");
+    assert.ok(beat, "no heartbeat after the wake");
     const afterWake = readStatus("wake", dir);
     assert.equal(afterWake.state, "downloading", JSON.stringify(afterWake));
     assert.equal(isStalled(afterWake, 2000), false, `stallClockAt ${afterWake.stallClockAt}, lastByteAt ${afterWake.lastByteAt}`);
-    process.kill(commandPid, "SIGCONT");
     const status = await settled("wake", dir);
     assert.equal(status.state, "completed", `stopped as ${status.error?.code}: ${status.error?.message}`);
   } finally {
     try {
-      if (ticket) process.kill(-ticket.pid, "SIGCONT");
+      if (ticket) {
+        process.kill(-ticket.pid, "SIGCONT");
+        // Reap, so nothing is still writing when the directory goes.
+        process.kill(-ticket.pid, "SIGKILL");
+      }
     } catch {
       // Already gone.
     }
