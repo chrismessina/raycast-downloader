@@ -3,7 +3,7 @@
 // `fixtures/ytdlp-replay.mjs`). Every argv carries `ytdlpProgressArgs()` after
 // the fixture path and before the positional spec, as a real caller's would.
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -374,12 +374,12 @@ test("overflow framing: a fake M at the end of a 100 KiB line is neither logged 
     const fakeM = 'RDL1 M "/tmp/x/fake"';
     const long = "x".repeat(100 * 1024 - fakeM.length) + fakeM;
 
-    await startCommand(ytdlp(dir, "overflow", [B(), { out: `${long}\n` }, E]));
+    await startCommand(ytdlp(dir, "overflow", [B(), Q, { out: `${long}\n` }, E]));
     let status = await settled("overflow", dir);
     assert.equal(status.state, "completed");
     assert.equal(status.outputPaths, undefined, "the fake M was parsed");
     assert.equal(status.itemsSkipped, 1, "the real E after the overlong line was not parsed");
-    assert.equal(readFileSync(status.stdoutPath, "utf8"), `RDL1 B {"format_id":"1"}\nRDL1 E {}\n${droppedLine(100 * 1024 + 1)}`);
+    assert.equal(readFileSync(status.stdoutPath, "utf8"), `RDL1 B {"format_id":"1"}\nRDL1 Q {}\nRDL1 E {}\n${droppedLine(100 * 1024 + 1)}`);
 
     // The same line left unterminated at close.
     await startCommand(ytdlp(dir, "overflow-close", [B(), { out: long }]));
@@ -400,6 +400,7 @@ test("the dropped count is in source bytes, for multi-byte UTF-8 split across wr
     const cut = short.indexOf(Buffer.from("漢")) + 1; // inside the character
     const steps = [
       B(),
+      Q,
       { outB64: short.subarray(0, cut).toString("base64") },
       sleep(40),
       { outB64: short.subarray(cut).toString("base64") },
@@ -414,7 +415,7 @@ test("the dropped count is in source bytes, for multi-byte UTF-8 split across wr
     assert.equal(status.itemsSkipped, 1);
     assert.equal(
       readFileSync(status.stdoutPath, "utf8"),
-      `RDL1 B {"format_id":"1"}\nRDL1 E {}\n${droppedLine(short.length + long.length)}`,
+      `RDL1 B {"format_id":"1"}\nRDL1 Q {}\nRDL1 E {}\n${droppedLine(short.length + long.length)}`,
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -439,7 +440,7 @@ test("a --simulate run that dumps 2 MiB of JSON, prints no M and exits 0 complet
 test("unread output: a 256 KiB burst and a final E, then an immediate exit, still reach the status", async () => {
   const dir = tempDir();
   try {
-    await startCommand(ytdlp(dir, "burst", [B(), { outFill: 256 * 1024, marker: "[download] noise\n" }, { out: "\n" }, E]));
+    await startCommand(ytdlp(dir, "burst", [B(), Q, { outFill: 256 * 1024, marker: "[download] noise\n" }, { out: "\n" }, E]));
     const status = await settled("burst", dir);
     assert.equal(status.state, "completed");
     assert.equal(status.itemsSkipped, 1, "the final E was not parsed");
@@ -822,6 +823,118 @@ describe("intermediate cleanup", { concurrency: true }, () => {
       assert.ok(existsSync(at("tmp/A.f1.mp4.part")), "item 1's partial was deleted");
       assert.ok(!existsSync(at("tmp/B.f1.mp4.part")), "item 2's partial survived");
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a failed item's candidate that is another item's finished file is kept", async () => {
+    const root = tempDir();
+    const at = (path) => join(root, path);
+    try {
+      mkdirSync(at("out"));
+      writeFileSync(at("out/Lecture.part"), "item 2's finished file");
+      await startCommand(
+        ytdlp(
+          root,
+          "collide-clean",
+          [
+            B({ format_id: "1", playlist_index: 1, n_entries: 2 }),
+            destination("out/Lecture"),
+            P("1", 100, 1000),
+            { err: "ERROR: unable to download video data: HTTP Error 403: Forbidden\n" },
+            B({ format_id: "1", playlist_index: 2, n_entries: 2 }),
+            destination("out/Lecture.part"),
+            F("1", 1000),
+            Q,
+            M(at("out/Lecture.part")),
+            E,
+          ],
+          { exit: 1, cwd: root, progress: { cleanupIntermediates: true } },
+        ),
+      );
+      assert.equal((await settled("collide-clean", root)).state, "failed");
+      assert.ok(existsSync(at("out/Lecture.part")), "item 2's finished file was deleted");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // Same collision through a different spelling of the same file: the lexical
+  // keep check misses it, the filesystem identity check must not.
+  const collide = async (root, id, failedDestination, finishedPath) => {
+    await startCommand(
+      ytdlp(
+        root,
+        id,
+        [
+          B({ format_id: "1", playlist_index: 1, n_entries: 2 }),
+          destination(failedDestination),
+          P("1", 100, 1000),
+          { err: "ERROR: unable to download video data: HTTP Error 403: Forbidden\n" },
+          B({ format_id: "1", playlist_index: 2, n_entries: 2 }),
+          destination(finishedPath),
+          F("1", 1000),
+          Q,
+          M(finishedPath),
+          E,
+        ],
+        { exit: 1, cwd: root, progress: { cleanupIntermediates: true } },
+      ),
+    );
+    assert.equal((await settled(id, root)).state, "failed");
+  };
+
+  test("a finished file named by a case alias of a failed item's candidate is kept", async (t) => {
+    const root = tempDir();
+    try {
+      writeFileSync(join(root, "probe"), "");
+      if (!existsSync(join(root, "PROBE"))) {
+        t.skip("the temp volume is case-sensitive, so a case alias cannot name the same file");
+        return;
+      }
+      writeFileSync(join(root, "lecture.part"), "item 2's finished file");
+      await collide(root, "case-clean", join(root, "Lecture"), join(root, "lecture.part"));
+      assert.ok(existsSync(join(root, "lecture.part")), "item 2's finished file was deleted through its case alias");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a finished file reached through a symlinked parent of a failed item's candidate is kept", async () => {
+    const root = tempDir();
+    try {
+      mkdirSync(join(root, "real"));
+      symlinkSync(join(root, "real"), join(root, "link"));
+      writeFileSync(join(root, "real/Lecture.part"), "item 2's finished file");
+      await collide(root, "symlink-clean", join(root, "link/Lecture"), join(root, "real/Lecture.part"));
+      assert.ok(existsSync(join(root, "real/Lecture.part")), "item 2's finished file was deleted through the symlinked parent");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a keep path that cannot be checked (not ENOENT) blocks the whole cleanup pass", async (t) => {
+    if (process.getuid?.() === 0) {
+      t.skip("running as root, where chmod 000 does not block access");
+      return;
+    }
+    const root = tempDir();
+    try {
+      mkdirSync(join(root, "real"));
+      mkdirSync(join(root, "gate"));
+      symlinkSync(join(root, "real"), join(root, "gate/link"));
+      writeFileSync(join(root, "real/Lecture.part"), "item 2's finished file");
+      chmodSync(join(root, "gate"), 0o000);
+      await collide(root, "eacces-clean", join(root, "real/Lecture"), join(root, "gate/link/Lecture.part"));
+      assert.ok(existsSync(join(root, "real/Lecture.part")), "item 2's finished file was deleted while its keep path could not be checked");
+      const stderr = readFileSync(readStatus("eacces-clean", root).stderrPath, "utf8");
+      assert.match(stderr, /partial download file\(s\) could not be deleted/);
+    } finally {
+      try {
+        chmodSync(join(root, "gate"), 0o755);
+      } catch {
+        // Already gone.
+      }
       rmSync(root, { recursive: true, force: true });
     }
   });

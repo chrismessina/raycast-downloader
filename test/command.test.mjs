@@ -310,6 +310,41 @@ test("reconcile fails a seeded schema-2 finalizing command status whose runner i
   }
 });
 
+// A ytdlp runner killed after item 1 finished: `bytesDownloaded` is per item and
+// reads 0, but the finished output path proves the helper started.
+test("reconcile reports a dead ytdlp runner with an output path as interrupted, not failed to start", () => {
+  const dir = tempDir();
+  try {
+    const now = Date.now();
+    writeStatus(
+      {
+        schema: 2,
+        transport: "command",
+        id: "ytdlp-dead",
+        pid: 2_000_000_000, // not a live pid
+        startedAtMs: 1, // cannot match any real process start
+        state: "downloading",
+        filename: "a.mp4",
+        bytesDownloaded: 0,
+        outputPaths: ["/x/a.mp4"],
+        startedAt: now,
+        heartbeatAt: now,
+        lastByteAt: now,
+        stallClockAt: now,
+        stdoutPath: join(dir, "ytdlp-dead.stdout"),
+        stderrPath: join(dir, "ytdlp-dead.stderr"),
+      },
+      dir,
+    );
+    const reconciled = reconcile(readStatus("ytdlp-dead", dir), dir);
+    assert.equal(reconciled.state, "failed");
+    assert.equal(reconciled.error.code, "interrupted");
+    assert.doesNotMatch(reconciled.error.message, /failed to start/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("50 MB of stderr is capped, keeping the head and the tail", async () => {
   const dir = tempDir();
   try {

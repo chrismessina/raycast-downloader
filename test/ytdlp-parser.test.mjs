@@ -137,7 +137,7 @@ test("single-format: no playlist fields, no approx total", () => {
   assert.equal(snap.itemsSkipped, 0);
 });
 
-test("already-on-disk: no P lines, so skipped is true", () => {
+test("already-on-disk: Q with no P lines, so skipped is true", () => {
   const { events, destinations } = parseFixture("already-on-disk");
   assert.deepEqual(events, [
     { type: "item-start", index: undefined, count: undefined, approxTotal: 437474 },
@@ -171,11 +171,11 @@ test("clip: one finished P and no downloading line, not skipped", () => {
   assert.equal(snap.itemsSkipped, 0);
 });
 
-test("download-fail: B, Destination, E with no P: skipped, no output", () => {
+test("download-fail: B, Destination, E with no Q and no P: failed, not skipped, no output", () => {
   const { events, destinations } = parseFixture("download-fail");
   assert.deepEqual(events, [
     { type: "item-start", index: undefined, count: undefined, approxTotal: undefined },
-    { type: "item-end", skipped: true },
+    { type: "item-end", skipped: false },
   ]);
   assert.deepEqual(destinations, ["/tmp/x/mov_bbb [mov_bbb].mp4"]);
   const snap = snapshotOf(events);
@@ -379,5 +379,20 @@ test("B: bad optional fields are dropped; skipped resets at each B", () => {
   parse('RDL1 P {"status": "downloading", "downloaded_bytes": 1} {"format_id": "1"}');
   assert.deepEqual(parse("RDL1 E {}").events, [{ type: "item-end", skipped: false }]);
   parse("RDL1 B {}");
+  parse("RDL1 Q {}");
   assert.deepEqual(parse("RDL1 E {}").events, [{ type: "item-end", skipped: true }]);
+});
+
+test("skipped is true only when a Q arrived with no P since the B", () => {
+  const P = 'RDL1 P {"status": "downloading", "downloaded_bytes": 1} {"format_id": "1"}';
+  const endAfter = (...lines) => {
+    const parse = createYtdlpParser();
+    for (const l of lines) parse(l);
+    return parse("RDL1 E {}").events;
+  };
+  assert.deepEqual(endAfter("RDL1 B {}"), [{ type: "item-end", skipped: false }]);
+  assert.deepEqual(endAfter("RDL1 B {}", "RDL1 Q {}"), [{ type: "item-end", skipped: true }]);
+  assert.deepEqual(endAfter("RDL1 B {}", P, "RDL1 Q {}"), [{ type: "item-end", skipped: false }]);
+  // a Q from the previous item does not leak across B
+  assert.deepEqual(endAfter("RDL1 B {}", "RDL1 Q {}", "RDL1 E {}", "RDL1 B {}"), [{ type: "item-end", skipped: false }]);
 });

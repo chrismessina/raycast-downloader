@@ -796,13 +796,21 @@ function reconcileCommand(attempt: CommandStatus, statusDir?: string): CommandSt
   // Settled here, so the cleanup is this call's to run, and it runs before the
   // terminal write that frees the id for a retry.
   releaseAbandoned(attempt, true);
+  // ytdlp's `bytesDownloaded` is per item (0 again at every `B`, and for an
+  // item already on disk), so an output path, an item index or finalizing is
+  // activity too. Only the ytdlp kind sets those.
+  const progressed =
+    attempt.bytesDownloaded > 0 ||
+    (attempt.outputPaths?.length ?? 0) > 0 ||
+    attempt.itemIndex !== undefined ||
+    attempt.state === "finalizing";
   const reconciled: CommandStatus = {
     ...attempt,
     state: "failed",
     finishedAt: attempt.finishedAt ?? Date.now(),
     error:
       attempt.error ??
-      (attempt.bytesDownloaded > 0
+      (progressed
         ? { code: "interrupted", message: "The download stopped unexpectedly, before the command reported an outcome." }
         : {
             code: "runner_failed",

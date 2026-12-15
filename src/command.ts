@@ -27,8 +27,6 @@ import { assertFileMatch, type FileMatch } from "./command-files";
 import { existingRunner, launchRunner, type DownloadTicket, type StartDownloadOptions } from "./detach";
 import { DownloadError } from "./errors";
 import { ytdlpProgressArgs } from "./ytdlp";
-
-export { ytdlpProgressArgs };
 import {
   assertSafeId,
   commandAlive,
@@ -42,6 +40,8 @@ import {
   type CommandStatus,
   type DownloadState,
 } from "./status";
+
+export { ytdlpProgressArgs };
 
 export interface StartCommandOptions {
   /** Stable identifier. Defaults to a random UUID. */

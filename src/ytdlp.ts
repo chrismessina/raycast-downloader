@@ -2,8 +2,8 @@
 // that turns those lines into reducer events. Runs inside the detached runner, so it may
 // import only `node:*` and local modules. The line format is internal, not public API.
 
-import { lstatSync, readdirSync, unlinkSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { lstatSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 
 import type { ProgressEvent } from "./progress-events.js";
 
@@ -79,11 +79,13 @@ function parseTwoObjects(text: string): [JsonObject, JsonObject] | undefined {
 const none = (): YtdlpLineResult => ({ events: [] });
 
 /**
- * One parser per run. Stateful in exactly one bit: whether a `P` line has been seen since the
- * last `B`, which is what makes an `E` an already-on-disk (skipped) item.
+ * One parser per run. Stateful in two bits, both reset at `B`: whether a `P` line and whether a
+ * `Q` line has been seen. An `E` is an already-on-disk (skipped) item only when it saw a `Q` and no
+ * `P` since the item's `B`; a failed download ends with neither and is not skipped.
  */
 export function createYtdlpParser(): (line: string) => YtdlpLineResult {
   let sawProgress = false;
+  let sawPost = false;
 
   return (line: string): YtdlpLineResult => {
     if (line.startsWith(DESTINATION_PREFIX)) {
@@ -101,6 +103,7 @@ export function createYtdlpParser(): (line: string) => YtdlpLineResult {
         const obj = parseJson(body);
         if (!isObject(obj)) return none();
         sawProgress = false;
+        sawPost = false;
         return {
           events: [
             {
@@ -130,13 +133,15 @@ export function createYtdlpParser(): (line: string) => YtdlpLineResult {
         return none();
       }
       case "Q":
-        return isObject(parseJson(body)) ? { events: [{ type: "post-start" }] } : none();
+        if (!isObject(parseJson(body))) return none();
+        sawPost = true;
+        return { events: [{ type: "post-start" }] };
       case "M": {
         const path = str(parseJson(body));
         return path === undefined ? none() : { events: [{ type: "item-output", path }] };
       }
       case "E":
-        return isObject(parseJson(body)) ? { events: [{ type: "item-end", skipped: !sawProgress }] } : none();
+        return isObject(parseJson(body)) ? { events: [{ type: "item-end", skipped: sawPost && !sawProgress }] } : none();
       default:
         return none();
     }
@@ -148,13 +153,37 @@ export function createYtdlpParser(): (line: string) => YtdlpLineResult {
  * the entries of `dirname(D)` named `basename(D)` + `.part-Frag<digits>`, optionally + `.part`.
  * Each is deleted only if `lstat` says it is a regular file (never a symlink or a directory).
  * `D` itself is never touched: it is a complete stream the caller may keep. A candidate that
- * does not exist is not a failure. Returns how many candidates could not be checked or deleted.
+ * does not exist is not a failure. A candidate that resolves to a path in `keep` is never
+ * touched either: in a playlist one item's partial name can be another item's finished file
+ * (item 1 `/out/Lecture` fails, item 2 finishes as `/out/Lecture.part`). Nor is a candidate
+ * that is the same file (device and inode) as an existing `keep` path: a case alias on a
+ * case-insensitive volume, or a path through a symlinked parent, names that file under a
+ * different string. A `keep` path that cannot be checked for any reason other than ENOENT
+ * (EACCES, EIO) fails closed: nothing is deleted, and each such path counts as a failure.
+ * Returns the number of keep paths or candidates that could not be checked, plus candidates that could not be deleted.
  */
-export function removePartialDownloads(destinations: Iterable<string>): number {
+export function removePartialDownloads(destinations: Iterable<string>, keep: Iterable<string> = []): number {
   let failures = 0;
-  const remove = (path: string): void => {
+  const keepPaths = [...keep].map((path) => resolve(path));
+  const kept = new Set(keepPaths);
+  const identity = (stats: { dev: number; ino: number }): string => `${stats.dev}:${stats.ino}`;
+  const keptFiles = new Set<string>();
+  let unchecked = 0;
+  for (const path of keepPaths) {
     try {
-      if (!lstatSync(path).isFile()) return;
+      keptFiles.add(identity(statSync(path)));
+    } catch (error) {
+      // Gone: nothing on disk to protect, and the lexical check still applies.
+      // Anything else: the file may exist under another spelling, so fail closed.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") unchecked += 1;
+    }
+  }
+  if (unchecked > 0) return unchecked;
+  const remove = (path: string): void => {
+    if (kept.has(resolve(path))) return;
+    try {
+      const stats = lstatSync(path);
+      if (!stats.isFile() || keptFiles.has(identity(stats))) return;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") failures += 1;
       return;

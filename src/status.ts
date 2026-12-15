@@ -138,7 +138,11 @@ export interface CommandStatus extends StatusBase {
   itemIndex?: number;
   /** `progress.kind: "ytdlp"` only: how many items the playlist has, when yt-dlp reported it. */
   itemCount?: number;
-  /** `progress.kind: "ytdlp"` only: items that ended without downloading anything (already on disk). */
+  /**
+   * `progress.kind: "ytdlp"` only: items that reached post-processing without downloading
+   * anything (already on disk), including one whose later post-processing then fails. An item
+   * whose download failed is not counted.
+   */
   itemsSkipped?: number;
   partPath?: never;
   partialUnsafe?: never;

@@ -402,6 +402,13 @@ export function runCommand(payload: CommandRunnerPayload): void {
   let streamCounts = new Map<string, number>();
   /** One entry per `B`: the destinations it announced, and whether it printed `M`. */
   const items: { destinations: Set<string>; finished: boolean }[] = [];
+  /**
+   * Every path any item announced, by `Destination` or `M`, resolved like the
+   * destinations. Cleanup never deletes one: a failed item's partial name can
+   * be another item's finished file.
+   */
+  const announced = new Set<string>();
+  const cwd = payload.cwd ?? process.cwd();
   let stdoutDropped = 0;
   let lastErrorLine: string | undefined;
   /** A stderr line beginning `RDL1 `: yt-dlp routed its prints to stderr, which `-o -` does. */
@@ -426,6 +433,7 @@ export function runCommand(payload: CommandRunnerPayload): void {
         streamCounts.set(event.stream, event.downloaded);
         break;
       case "item-output":
+        announced.add(resolve(cwd, event.path));
         if (items.length > 0) items[items.length - 1].finished = true;
         break;
       default:
@@ -445,8 +453,10 @@ export function runCommand(payload: CommandRunnerPayload): void {
     for (const event of parsed.events) applyEvent(event);
     // A destination before the first `B` belongs to no item, and one after an
     // item's `M` is never cleaned up: both are left alone.
-    if (parsed.destination !== undefined && items.length > 0) {
-      items[items.length - 1].destinations.add(resolve(payload.cwd ?? process.cwd(), parsed.destination));
+    if (parsed.destination !== undefined) {
+      const path = resolve(cwd, parsed.destination);
+      announced.add(path);
+      if (items.length > 0) items[items.length - 1].destinations.add(path);
     }
     if (YTDLP_LOGGED.some((prefix) => line.startsWith(prefix))) stdoutLog.push(Buffer.from(`${line}\n`));
     else stdoutDropped += sourceBytes;
@@ -581,8 +591,12 @@ export function runCommand(payload: CommandRunnerPayload): void {
     stderrLog.flush(true);
     if (cleanup && ytdlp?.cleanupIntermediates) {
       // Partials first, then the caller's own spec. Only items that never
-      // printed `M`: a finished item's files are the caller's.
-      const failures = removePartialDownloads(items.filter((item) => !item.finished).flatMap((item) => [...item.destinations]));
+      // printed `M`: a finished item's files are the caller's, and no path any
+      // item announced is ever a candidate.
+      const failures = removePartialDownloads(
+        items.filter((item) => !item.finished).flatMap((item) => [...item.destinations]),
+        announced,
+      );
       if (failures > 0) {
         stderrLog.push(Buffer.from(`[${failures} partial download file(s) could not be deleted]\n`));
         stderrLog.flush(true);
