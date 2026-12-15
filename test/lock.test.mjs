@@ -45,8 +45,12 @@ test("a stale lock with a recycled live pid is recoverable", () => {
     writeFileSync(recycled, `${process.pid} recycled-owner 1\n`);
     utimesSync(recycled, old, old);
     const recoveredAt = Date.now();
-    withFileLockSync(recycled, () => undefined, { staleMs: 20, waitMs: 180, pollMs: 5 });
-    assert.ok(Date.now() - recoveredAt < 120, "recycled pid lock waited instead of being recovered");
+    // The bound is waitMs, not a fixed budget: recovery runs `ps` synchronously,
+    // which is slow under a loaded parallel suite. A lock that is not recovered
+    // waits out the whole waitMs and is then left in place.
+    const waitMs = 3_000;
+    withFileLockSync(recycled, () => undefined, { staleMs: 20, waitMs, pollMs: 5 });
+    assert.ok(Date.now() - recoveredAt < waitMs, "recycled pid lock waited instead of being recovered");
     assert.equal(existsSync(recycled), false, "recycled pid lock was left in place");
   } finally {
     rmSync(dir, { recursive: true, force: true });
