@@ -137,3 +137,28 @@ test("createThrottle returns the callback's value when it runs", () => {
     undefined,
   );
 });
+
+// ─── formatProgressLine: playlist item and finalizing display ────────────────
+
+test("formatProgressLine prefixes the item position only when itemCount > 1", () => {
+  const base = { bytesDownloaded: 1048576, totalBytes: 2097152 };
+  assert.equal(formatProgressLine({ ...base, itemIndex: 2, itemCount: 5 }), `2 of 5 · ${formatProgressLine(base)}`);
+  assert.equal(formatProgressLine({ ...base, itemIndex: 1, itemCount: 1 }), formatProgressLine(base));
+  assert.equal(formatProgressLine({ ...base, itemIndex: 2 }), formatProgressLine(base));
+});
+
+test("formatProgressLine says Finalizing… instead of bytes when state is finalizing", () => {
+  const base = { bytesDownloaded: 1048576, totalBytes: 2097152, speedBytesPerSec: 1024, etaSeconds: 3 };
+  assert.equal(formatProgressLine({ ...base, state: "finalizing" }), "Finalizing…");
+  assert.equal(formatProgressLine({ ...base, state: "finalizing", itemIndex: 3, itemCount: 4 }), "3 of 4 · Finalizing…");
+  assert.notEqual(formatProgressLine({ ...base, state: "downloading" }), "Finalizing…");
+});
+
+test("formatProgressLine output is unchanged for callers that pass none of the new fields", () => {
+  assert.equal(formatProgressLine({ bytesDownloaded: 1048576 }), "1.0 MB");
+  assert.equal(
+    formatProgressLine({ bytesDownloaded: 1048576, totalBytes: 2097152, speedBytesPerSec: 524288, etaSeconds: 2 }),
+    "50% · 1.0 MB / 2.0 MB · 512.0 KB/s · 2s",
+  );
+  assert.equal(formatProgressLine({ bytesDownloaded: 200, totalBytes: 100 }), "100% · 200 B / 100 B");
+});

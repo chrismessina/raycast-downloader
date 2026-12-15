@@ -120,7 +120,7 @@ export {
   type KillOptions,
 } from "./detach";
 
-export { startCommand, type StartCommandOptions } from "./command";
+export { startCommand, ytdlpProgressArgs, type StartCommandOptions } from "./command";
 export type { CommandProgress } from "./command-runner";
 export type { FileMatch } from "./command-files";
 

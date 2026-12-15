@@ -64,6 +64,11 @@ export interface ProgressLineInput {
   totalBytes?: number;
   speedBytesPerSec?: number;
   etaSeconds?: number;
+  /** 1-based position of the current item in a playlist. */
+  itemIndex?: number;
+  itemCount?: number;
+  /** `"finalizing"` replaces the byte counts with `Finalizing…`. */
+  state?: string;
 }
 
 /**
@@ -74,7 +79,9 @@ export interface ProgressLineInput {
  * `"50% · 183.0 MB / 365.9 MB · 1.2 MB/s · 2m 30s"`.
  */
 export function formatProgressLine(input: ProgressLineInput): string {
-  const { bytesDownloaded, totalBytes, speedBytesPerSec, etaSeconds } = input;
+  const { bytesDownloaded, totalBytes, speedBytesPerSec, etaSeconds, itemIndex, itemCount, state } = input;
+  const prefix = isUsableNumber(itemCount) && itemCount > 1 && isUsableNumber(itemIndex) ? `${itemIndex} of ${itemCount} · ` : "";
+  if (state === "finalizing") return `${prefix}Finalizing…`;
   const parts: string[] = [];
 
   if (isUsableNumber(totalBytes) && totalBytes > 0) {
@@ -93,7 +100,7 @@ export function formatProgressLine(input: ProgressLineInput): string {
   const eta = formatEta(etaSeconds);
   if (eta !== UNKNOWN) parts.push(eta);
 
-  return parts.join(" · ");
+  return prefix + parts.join(" · ");
 }
 
 /**

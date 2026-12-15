@@ -26,6 +26,9 @@ import type { CommandProgress, CommandRunnerPayload } from "./command-runner";
 import { assertFileMatch, type FileMatch } from "./command-files";
 import { existingRunner, launchRunner, type DownloadTicket, type StartDownloadOptions } from "./detach";
 import { DownloadError } from "./errors";
+import { ytdlpProgressArgs } from "./ytdlp";
+
+export { ytdlpProgressArgs };
 import {
   assertSafeId,
   commandAlive,
@@ -223,6 +226,57 @@ export async function startCommand(options: StartCommandOptions): Promise<Downlo
   return launchRunner({ id, statusDir, runner, payload: JSON.stringify(payload), statusFor });
 }
 
+const YTDLP_REJECTED = new Set([
+  "--no-progress",
+  "--progress-template",
+  "--print",
+  "-O",
+  "--print-to-file",
+  "-j",
+  "--dump-json",
+  "-J",
+  "--dump-single-json",
+  "--print-json",
+  "-g",
+  "--get-url",
+  "-o-",
+  "--output=-",
+  "--concat-playlist",
+]);
+const YTDLP_LATE_EXEC = /^(?:after_video|playlist):/i;
+
+/**
+ * The convenience check for `progress: { kind: "ytdlp" }`. Exact spellings
+ * only: an early, clear error for the common mistakes, not a guarantee. An
+ * abbreviation (`--no-prog`) or a cluster (`-qjo x`) passes here and is caught
+ * by the runner's stdout guard instead.
+ */
+function checkYtdlpArgv(argv: string[], fail: (message: string) => never): void {
+  const preset = ytdlpProgressArgs();
+  let start = -1;
+  for (let i = 0; i + preset.length <= argv.length && start < 0; i++) {
+    if (preset.every((token, offset) => argv[i + offset] === token)) start = i;
+  }
+  if (start < 0) fail("argv must include ytdlpProgressArgs() as one contiguous run.");
+  const end = start + preset.length;
+
+  const outside = [...argv.slice(0, start), ...argv.slice(end)];
+  outside.forEach((token, i) => {
+    const next = outside[i + 1];
+    if (YTDLP_REJECTED.has(token)) fail(`argv contains ${token}, which breaks the yt-dlp progress preset.`);
+    if ((token === "-o" || token === "--output") && next === "-") {
+      fail(`argv contains ${token} -, which sends the download to stdout and breaks the yt-dlp progress preset.`);
+    }
+    const value = token === "--exec" ? next : token.startsWith("--exec=") ? token.slice("--exec=".length) : undefined;
+    if (value !== undefined && YTDLP_LATE_EXEC.test(value)) {
+      fail(`argv contains ${token === "--exec" ? `--exec ${value}` : token}: after_video and playlist work runs after the item is final.`);
+    }
+  });
+
+  const flag = argv.slice(end).find((token) => token.startsWith("-"));
+  if (flag !== undefined) fail(`argv has ${flag} after ytdlpProgressArgs(): only positionals (URLs) may follow it.`);
+}
+
 /** Everything a detached runner would otherwise report minutes later, or never. */
 function validate(options: StartCommandOptions): void {
   const fail = (message: string): never => {
@@ -267,7 +321,13 @@ function validate(options: StartCommandOptions): void {
       }
       if (!compiled?.source.includes("(?<bytes>")) fail("progress.pattern must have a named group `bytes`.");
     } else if (progress.kind === "ytdlp") {
-      // Accepted; `cleanupIntermediates` travels to the runner in the payload.
+      if (progress.cleanupIntermediates !== undefined && typeof progress.cleanupIntermediates !== "boolean") {
+        fail("progress.cleanupIntermediates must be a boolean.");
+      }
+      if (resolveOutput !== undefined) {
+        fail("resolveOutput cannot be combined with progress.kind \"ytdlp\": the preset owns the output path.");
+      }
+      checkYtdlpArgv(argv, fail);
     } else {
       fail(`Unknown progress kind ${JSON.stringify((progress as { kind?: unknown }).kind)}.`);
     }
