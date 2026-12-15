@@ -1,0 +1,5 @@
+curl: option --bogusopt: is unknown
+curl: try 'curl --help' or 'curl --manual' for more information
+
+
+ERROR: curl exited with code 2

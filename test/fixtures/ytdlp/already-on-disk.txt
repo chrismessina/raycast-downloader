@@ -1,0 +1,14 @@
+[youtube] Extracting URL: jNQXAC9IVRw
+[youtube] jNQXAC9IVRw: Downloading webpage
+[youtube] jNQXAC9IVRw: Downloading tv samsung client config
+[youtube] jNQXAC9IVRw: Downloading player 6a2b8527-tcl
+[youtube] jNQXAC9IVRw: Downloading tv samsung player API JSON
+[youtube] jNQXAC9IVRw: Downloading visionos player API JSON
+[youtube] [jsc:deno] Solving JS challenges using deno
+[youtube] jNQXAC9IVRw: Downloading m3u8 information
+[info] jNQXAC9IVRw: Downloading 1 format(s): 278+251
+RDL1 B {"format_id": "278+251", "filesize_approx": 437474, "requested_formats.:.format_id": ["278", "251"]}
+[download] /tmp/x/Me at the zoo [jNQXAC9IVRw].webm has already been downloaded
+RDL1 Q {}
+RDL1 M "/tmp/x/Me at the zoo [jNQXAC9IVRw].webm"
+RDL1 E {}

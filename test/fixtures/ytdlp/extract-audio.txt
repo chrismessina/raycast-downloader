@@ -1,0 +1,71 @@
+[youtube] Extracting URL: jNQXAC9IVRw
+[youtube] jNQXAC9IVRw: Downloading webpage
+[youtube] jNQXAC9IVRw: Downloading tv samsung client config
+[youtube] jNQXAC9IVRw: Downloading player 6a2b8527-tcl
+[youtube] jNQXAC9IVRw: Downloading tv samsung player API JSON
+[youtube] jNQXAC9IVRw: Downloading visionos player API JSON
+[youtube] [jsc:deno] Solving JS challenges using deno
+[youtube] jNQXAC9IVRw: Downloading m3u8 information
+[info] jNQXAC9IVRw: Downloading 1 format(s): 269+233
+RDL1 B {"format_id": "269+233", "requested_formats.:.format_id": ["269", "233"]}
+[hlsnative] Downloading m3u8 manifest
+[hlsnative] Total fragments: 3
+[download] Destination: /tmp/x/Me at the zoo [jNQXAC9IVRw].f269.mp4
+RDL1 P {"status": "downloading", "downloaded_bytes": 1024, "total_bytes_estimate": 1024, "speed": 0} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 3072, "total_bytes_estimate": 3072.0, "speed": 0} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 7168, "total_bytes_estimate": 9216.0, "speed": 0} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 15360, "total_bytes_estimate": 21504.0, "speed": 0} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 31744, "total_bytes_estimate": 46080.0, "speed": 0} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 64512, "total_bytes_estimate": 95232.0, "speed": 0} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 66552, "total_bytes_estimate": 193536.0, "speed": 0} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 66552, "total_bytes_estimate": 399312.0, "speed": 0} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 67576, "total_bytes_estimate": 99828.0, "speed": 288686.60040723113} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 69624, "total_bytes_estimate": 101364.0, "speed": 288686.60040723113} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 73720, "total_bytes_estimate": 104436.0, "speed": 288686.60040723113} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 81912, "total_bytes_estimate": 110580.0, "speed": 288686.60040723113} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 98296, "total_bytes_estimate": 122868.0, "speed": 288686.60040723113} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 131064, "total_bytes_estimate": 147444.0, "speed": 288686.60040723113} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 139120, "total_bytes_estimate": 196596.0, "speed": 288686.60040723113} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 139120, "total_bytes_estimate": 317532.0, "speed": 288686.60040723113} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 140144, "total_bytes_estimate": 140144, "speed": 288686.60040723113} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 142192, "total_bytes_estimate": 142192, "speed": 288686.60040723113} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 146288, "total_bytes_estimate": 146288, "speed": 288686.60040723113} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 154480, "total_bytes_estimate": 154480, "speed": 288686.60040723113} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 170864, "total_bytes_estimate": 170864, "speed": 288686.60040723113} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 203632, "total_bytes_estimate": 203632, "speed": 288686.60040723113} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 232744, "total_bytes_estimate": 232744, "speed": 288686.60040723113} {"format_id": "269"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 232744, "total_bytes_estimate": 326368.0, "speed": 288686.60040723113} {"format_id": "269"}
+RDL1 P {"status": "finished", "downloaded_bytes": 232744, "total_bytes": 232744, "speed": 2132784.858078569} {"format_id": "269"}
+[hlsnative] Downloading m3u8 manifest
+[hlsnative] Total fragments: 3
+[download] Destination: /tmp/x/Me at the zoo [jNQXAC9IVRw].f233.mp4
+RDL1 P {"status": "downloading", "downloaded_bytes": 1024, "total_bytes_estimate": 1024, "speed": 0} {"format_id": "233"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 3072, "total_bytes_estimate": 3072.0, "speed": 0} {"format_id": "233"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 7168, "total_bytes_estimate": 9216.0, "speed": 0} {"format_id": "233"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 15360, "total_bytes_estimate": 21504.0, "speed": 0} {"format_id": "233"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 31744, "total_bytes_estimate": 46080.0, "speed": 0} {"format_id": "233"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 33734, "total_bytes_estimate": 95232.0, "speed": 0} {"format_id": "233"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 33734, "total_bytes_estimate": 202404.0, "speed": 0} {"format_id": "233"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 34758, "total_bytes_estimate": 50601.0, "speed": 0} {"format_id": "233"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 36806, "total_bytes_estimate": 52137.0, "speed": 0} {"format_id": "233"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 40902, "total_bytes_estimate": 55209.0, "speed": 0} {"format_id": "233"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 49094, "total_bytes_estimate": 61353.0, "speed": 0} {"format_id": "233"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 65478, "total_bytes_estimate": 73641.0, "speed": 0} {"format_id": "233"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 69573, "total_bytes_estimate": 98217.0, "speed": 0} {"format_id": "233"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 69573, "total_bytes_estimate": 158118.0, "speed": 413407.9586593481} {"format_id": "233"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 70597, "total_bytes_estimate": 70597, "speed": 413407.9586593481} {"format_id": "233"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 72645, "total_bytes_estimate": 72645, "speed": 413407.9586593481} {"format_id": "233"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 76741, "total_bytes_estimate": 76741, "speed": 413407.9586593481} {"format_id": "233"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 84933, "total_bytes_estimate": 84933, "speed": 413407.9586593481} {"format_id": "233"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 101317, "total_bytes_estimate": 101317, "speed": 413407.9586593481} {"format_id": "233"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 117066, "total_bytes_estimate": 117066, "speed": 413407.9586593481} {"format_id": "233"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 117066, "total_bytes_estimate": 164559.0, "speed": 413407.9586593481} {"format_id": "233"}
+RDL1 P {"status": "finished", "downloaded_bytes": 117066, "total_bytes": 117066, "speed": 1381264.1311132303} {"format_id": "233"}
+RDL1 Q {}
+[Merger] Merging formats into "/tmp/x/Me at the zoo [jNQXAC9IVRw].mp4"
+Deleting original file /tmp/x/Me at the zoo [jNQXAC9IVRw].f269.mp4 (pass -k to keep)
+Deleting original file /tmp/x/Me at the zoo [jNQXAC9IVRw].f233.mp4 (pass -k to keep)
+[ExtractAudio] Destination: /tmp/x/Me at the zoo [jNQXAC9IVRw].mp3
+Deleting original file /tmp/x/Me at the zoo [jNQXAC9IVRw].mp4 (pass -k to keep)
+RDL1 M "/tmp/x/Me at the zoo [jNQXAC9IVRw].mp3"
+RDL1 E {}

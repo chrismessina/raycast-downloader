@@ -1,0 +1,16 @@
+[youtube] Extracting URL: aqz-KE-bpKQ
+[youtube] aqz-KE-bpKQ: Downloading webpage
+[youtube] aqz-KE-bpKQ: Downloading tv samsung client config
+[youtube] aqz-KE-bpKQ: Downloading player 6a2b8527-tcl
+[youtube] aqz-KE-bpKQ: Downloading tv samsung player API JSON
+[youtube] aqz-KE-bpKQ: Downloading visionos player API JSON
+[youtube] [jsc:deno] Solving JS challenges using deno
+[youtube] aqz-KE-bpKQ: Downloading m3u8 information
+[info] aqz-KE-bpKQ: Downloading 1 format(s): 602+233
+[info] aqz-KE-bpKQ: Downloading 1 time ranges: 5.0-15.0
+RDL1 B {"format_id": "602+233", "requested_formats.:.format_id": ["602", "233"]}
+[download] Destination: /tmp/x/Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film [aqz-KE-bpKQ].mp4
+RDL1 P {"status": "finished", "downloaded_bytes": 94267, "total_bytes": 94267, "speed": 60360.242251632415} {"format_id": "602+233"}
+RDL1 Q {}
+RDL1 M "/tmp/x/Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film [aqz-KE-bpKQ].mp4"
+RDL1 E {}

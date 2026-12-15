@@ -1,0 +1,19 @@
+[generic] Extracting URL: https://www.w3schools.com/html/mov_bbb.mp4
+[generic] mov_bbb: Downloading webpage
+[info] mov_bbb: Downloading 1 format(s): mp4
+RDL1 B {"format_id": "mp4"}
+[download] Destination: /tmp/x/mov_bbb [mov_bbb].mp4
+RDL1 P {"status": "downloading", "downloaded_bytes": 1024, "total_bytes": 788493} {"format_id": "mp4"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 3072, "total_bytes": 788493} {"format_id": "mp4"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 7168, "total_bytes": 788493} {"format_id": "mp4"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 15360, "total_bytes": 788493} {"format_id": "mp4"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 31744, "total_bytes": 788493, "speed": 17093848.526896905, "eta": 0} {"format_id": "mp4"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 64512, "total_bytes": 788493, "speed": 8629383.200918484, "eta": 0} {"format_id": "mp4"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 130048, "total_bytes": 788493, "speed": 6116471.889032171, "eta": 0} {"format_id": "mp4"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 261120, "total_bytes": 788493, "speed": 7370233.246837147, "eta": 0} {"format_id": "mp4"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 523264, "total_bytes": 788493, "speed": 9918017.272844767, "eta": 0} {"format_id": "mp4"}
+RDL1 P {"status": "downloading", "downloaded_bytes": 788493, "total_bytes": 788493, "speed": 11550438.640956955, "eta": 0} {"format_id": "mp4"}
+RDL1 P {"status": "finished", "downloaded_bytes": 788493, "total_bytes": 788493, "speed": 3170113.161124462} {"format_id": "mp4"}
+RDL1 Q {}
+RDL1 M "/tmp/x/mov_bbb [mov_bbb].mp4"
+RDL1 E {}

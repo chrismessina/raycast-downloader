@@ -1,0 +1,6 @@
+[generic] Extracting URL: https://www.w3schools.com/html/mov_bbb.mp4
+[generic] mov_bbb: Downloading webpage
+[info] mov_bbb: Downloading 1 format(s): mp4
+RDL1 B {"format_id": "mp4"}
+[download] Destination: /tmp/x/mov_bbb [mov_bbb].mp4
+RDL1 E {}
