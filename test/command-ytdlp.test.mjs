@@ -109,7 +109,9 @@ describe("stall clock", { concurrency: true }, () => {
     const dir = tempDir();
     try {
       await startCommand(
-        ytdlp(dir, "q-gap", [B(), P("1", 500, 1000), F("1", 1000), Q, sleep(2500), M("/tmp/x/a.mp4"), E], { stallSeconds: 1 }),
+        ytdlp(dir, "q-gap", [B(), P("1", 500, 1000), F("1", 1000), Q, sleep(STALL * 1000 + 1000), M("/tmp/x/a.mp4"), E], {
+          stallSeconds: STALL,
+        }),
       );
       const seen = await observe("q-gap", dir);
       const final = seen.at(-1);
@@ -197,6 +199,33 @@ describe("stall clock", { concurrency: true }, () => {
         sleep(100),
         { err: "ERROR: Postprocessing: Conversion failed!\n" },
       ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("leaving finalizing by an ERROR: restarts the stall clock (R-t4a): a short silence after it does not stall", async () => {
+    const dir = tempDir();
+    try {
+      await startCommand(
+        ytdlp(
+          dir,
+          "pp-error-restart",
+          [
+            B(),
+            F("1", 1000),
+            Q,
+            sleep(STALL * 1000 + 1000),
+            { err: "ERROR: Postprocessing: Conversion failed!\n" },
+            sleep(1000),
+          ],
+          { exit: 1, stallSeconds: STALL },
+        ),
+      );
+      const status = await settled("pp-error-restart", dir);
+      assert.equal(status.state, "failed");
+      assert.notEqual(status.error.code, "stalled", status.error.message);
+      assert.equal(status.exitCode, 1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

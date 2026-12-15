@@ -389,6 +389,13 @@ export function runCommand(payload: CommandRunnerPayload): void {
   // does not: the stall clock's `lastByteAt`, the items for cleanup, the
   // stdout guard's dropped count and the stderr tracker's last `ERROR:`.
   let progressState = initialProgressState();
+  /**
+   * When finalizing last ended, by any exit (`M`, a stderr `ERROR:`, `B`, `E`).
+   * The stall clock restarts there: the paused span is not silence, so a long
+   * post-processing pass that ends in an error is not stalled the moment it
+   * ends. `lastByteAt` keeps its meaning.
+   */
+  let finalizingEndedAt = 0;
   const parseYtdlpLine = createYtdlpParser();
   const decoder = new TextDecoder("utf-8", { fatal: false });
   /** Each stream's last reported count: a repeated identical `P` is not activity. */
@@ -401,7 +408,9 @@ export function runCommand(payload: CommandRunnerPayload): void {
   let protocolOnStderr = false;
 
   const applyEvent = (event: ProgressEvent): void => {
+    const wasFinalizing = progressState.finalizing;
     progressState = reduceProgress(progressState, event);
+    if (wasFinalizing && !progressState.finalizing) finalizingEndedAt = Date.now();
     switch (event.type) {
       case "bytes":
         if (streamCounts.get(event.stream) !== event.downloaded) lastByteAt = Date.now();
@@ -516,8 +525,9 @@ export function runCommand(payload: CommandRunnerPayload): void {
   /**
    * The progress figures for the active branch, written by every heartbeat and
    * by every terminal path. The stall clock is paused while finalizing (`Q` to
-   * `M`): it reads `now` there. Otherwise it is the later of the last activity
-   * and the last wake from machine sleep.
+   * `M`): it reads `now` there. Otherwise it is the latest of the last
+   * activity, the last wake from machine sleep and, for ytdlp, the moment
+   * finalizing last ended (R-t4a).
    */
   const snapshot = (now: number): Partial<CommandStatus> & { stallClockAt: number } => {
     if (!ytdlp) return { bytesDownloaded: highWater, totalBytes, lastByteAt, stallClockAt: Math.max(lastByteAt, wokeAt) };
@@ -535,7 +545,7 @@ export function runCommand(payload: CommandRunnerPayload): void {
       outputPaths: paths.length > 0 ? paths : undefined,
       outputPath: paths.length > 0 ? paths[paths.length - 1] : undefined,
       lastByteAt,
-      stallClockAt: progress.finalizing ? now : Math.max(lastByteAt, wokeAt),
+      stallClockAt: progress.finalizing ? now : Math.max(lastByteAt, wokeAt, finalizingEndedAt),
     };
   };
 

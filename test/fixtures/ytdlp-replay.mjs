@@ -10,7 +10,7 @@
  *   { out: string }                      stdout write (UTF-8)
  *   { err: string }                      stderr write (UTF-8)
  *   { outB64: string } / { errB64 }      raw bytes, for a multi-byte character split across writes
- *   { outFill: n, marker: string }       n bytes of stdout: `marker` repeated, never a "\n"
+ *   { outFill: n, marker: string }       n bytes of stdout: never adds a `\n`; the marker's own bytes are repeated
  *   { errFill: n, line: string }         about n bytes of stderr: `line` + "\n" repeated
  *   { outFile: path, dropLast?: k }      a transcript file's bytes, minus its last k lines
  *   { sleep: ms }                        pause; a long one is the silence a stall test needs

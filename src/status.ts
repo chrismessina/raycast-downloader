@@ -57,9 +57,10 @@ export interface StatusBase {
   /** Bytes-moving signal. Stall detection keys off this, never off `heartbeatAt`. */
   lastByteAt?: number;
   /**
-   * When the stall clock last restarted, epoch ms: the later of `lastByteAt`
-   * and the runner's last wake from machine sleep, or the time of the write
-   * itself while the run is `finalizing` (the clock is paused there). Written
+   * When the stall clock last restarted, epoch ms: the latest of `lastByteAt`,
+   * the runner's last wake from machine sleep and the moment finalizing last
+   * ended, or the time of the write itself while the run is `finalizing` (the
+   * clock is paused there). Written
    * by the command runner only; absent on curl statuses and on statuses an
    * older runner wrote.
    */
@@ -108,8 +109,12 @@ export interface CurlStatus extends StatusBase {
  * A foreign command run by `startCommand`.
  *
  * The command owns its own filenames, so the package records no `partPath`
- * at all, and an `outputPath` only when `resolveOutput` found one. A status
- * claiming a `.part` the package never writes would read true and be false.
+ * at all. It records an `outputPath` when `resolveOutput` found one after a
+ * successful exit, or, for `progress.kind: "ytdlp"`, live: the last final path
+ * yt-dlp printed, written while the run is still going and kept on a failed
+ * or canceled run too. That path proves nothing about success, which is the
+ * exit code. A status claiming a `.part` the package never writes would read
+ * true and be false.
  *
  * Schema 2, so a 0.2.x reader, which accepts only schema 1, skips it rather
  * than reading a status with no paths as a curl download.
