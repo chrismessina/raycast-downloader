@@ -98,6 +98,7 @@ test("bytes after post-start is counted and leaves finalizing set", () => {
   const s = snap({ type: "item-start" }, dl("a", 5, 10), { type: "post-start" }, dl("b", 7, 20, 50));
   assert.equal(s.finalizing, true);
   assert.equal(s.bytesDownloaded, 12);
+  assert.equal(s.speedBytesPerSec, undefined);
 });
 
 test("item-output clears finalizing and appends the path (R13)", () => {
@@ -163,6 +164,11 @@ test("ETA is unset with no total, no speed, speed 0, and while finalizing", () =
   assert.equal(snap(dl("a", 400, 1000, 0)).etaSeconds, undefined);
   assert.equal(snap(dl("a", 400, 1000, 100), { type: "post-start" }).etaSeconds, undefined);
   assert.equal(snap(dl("a", 400, 1000, 100), { type: "post-start" }, dl("a", 500, 1000, 100)).etaSeconds, undefined);
+});
+
+test("speed is unset while finalizing, even when bytes arrive after post-start", () => {
+  assert.equal(snap(dl("a", 5, 10, 100), { type: "post-start" }).speedBytesPerSec, undefined);
+  assert.equal(snap({ type: "post-start" }, dl("b", 7, 20, 50)).speedBytesPerSec, undefined);
 });
 
 test("ETA never goes negative when bytes pass the total", () => {

@@ -91,9 +91,9 @@ export function progressSnapshot(state: ProgressState): ProgressSnapshot {
   }
   const total = Math.max(state.approxTotal ?? 0, seenTotal);
   const totalBytes = total > 0 ? total : undefined;
-  const speedBytesPerSec = state.speed;
+  const speedBytesPerSec = state.finalizing ? undefined : state.speed;
   const etaSeconds =
-    !state.finalizing && totalBytes !== undefined && speedBytesPerSec !== undefined && speedBytesPerSec > 0
+    totalBytes !== undefined && speedBytesPerSec !== undefined && speedBytesPerSec > 0
       ? Math.max(0, Math.ceil((totalBytes - bytesDownloaded) / speedBytesPerSec))
       : undefined;
   return {
