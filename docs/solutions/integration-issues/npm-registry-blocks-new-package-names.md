@@ -14,7 +14,10 @@ related_components:
   - infrastructure
   - tooling
 framework_version: "node 20 (CI runner), npm 10.9.8 (local)"
+last_updated: 2026-12-15
 tags:
+  - trusted-publishing
+  - oidc
   - npm
   - publishing
   - package-naming
@@ -140,8 +143,18 @@ npm error notsup Unsupported platform for <pkg>: wanted {"os":"darwin,win32"} (c
 ```
 
 Keep the `os` field — it is what stops a Linux consumer installing something that cannot work —
-and move the runner instead (`.github/workflows/publish.yml:28` is `runs-on: macos-latest`). macOS
-runners are free on public repos.
+and move the runner instead. Every job that runs `npm ci` is on macOS: the release test job
+(`.github/workflows/release.yml`, `runs-on: macos-latest`) and the `build` job in
+`.github/workflows/publish.yml`. The `upload` job there runs on `ubuntu-latest`, which is safe
+because it never installs the package. macOS runners are free on public repos.
+
+**A macOS job canceled after 15 minutes is a runner shortage, not billing.** On 2026-12-15 the
+0.4.0 release test job was canceled five times in three hours with `The job was not acquired by
+Runner of type hosted even after multiple attempts` and a notice that macOS arm64 runners had
+"longer queue times". The account's Actions budget (`$0.00 / $0.00`, "Usage blocked") looked like
+the cause and was not: public-repo usage is billed at $0, and another public repo's
+`macos-latest` job got a runner that day under the same budget. Re-running later succeeded with
+no change. A cheap way to tell the two apart is to re-run a different public repo's macOS job.
 
 **`EOTP` on publish.** A classic **Publish** token still requires a one-time password when the
 account enforces 2FA for writes. Only a **Granular Access Token** or a classic **Automation**
@@ -161,6 +174,27 @@ or revoked token therefore surfaces as "Not Found" on a package you know exists.
 separate session on raycast-kit 0.2.0 (2026-09-10) before it was traced to a stale `_authToken` in
 the user-level npmrc; `npm whoami` returning 401 is the quick confirmation, and
 `npm login --scope=@chrismessina` the fix.
+
+**Under trusted publishing, the same 404 means npm has no trusted publisher for this workflow.**
+Since 0.4.0 (2026-12-15) the package publishes from `publish.yml` through OIDC with no token
+anywhere: the repo's old `NPM_TOKEN` secret was deleted, and the package refuses tokens that
+bypass 2FA. The first OIDC upload failed with
+
+```
+npm notice publish Provenance statement published to transparency log: …
+npm error 404 Not Found - PUT https://registry.npmjs.org/@chrismessina%2fraycast-downloader - Not found
+```
+
+because nothing on npmjs.com trusted the workflow yet; every earlier version had been published
+by hand. A provenance line before the 404 shows GitHub's identity token was fine; the rejection
+came from npm. The fix is on npmjs.com, not in the workflow. Under the package's Settings →
+Trusted Publisher → GitHub Actions, enter `chrismessina` / `raycast-downloader` / `publish.yml`,
+leave the environment blank (the upload job declares none, and naming one makes npm refuse the
+upload), and allow `npm publish`. The workflow runs `npm publish --tag …` itself, so
+`npm dist-tag` is not needed. A new trusted publisher shows "Pending validation" until its first
+successful publish. Then `gh run rerun <run-id> --failed`: the upload job checks the registry
+again before publishing. The `EOTP` note above applies only to token-based publishing, which
+this package no longer accepts.
 
 Read-only access is anonymous, so `npm view <pkg> version` still answers correctly while writes
 fail — which is what makes the 404 so convincing. **Do not use a 404 to conclude a package does
