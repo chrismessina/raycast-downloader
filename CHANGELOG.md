@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1
 
 **Cancel works on Windows.** `killDownload` first stops a download with `taskkill /T` without
 `/F`, which only asks each process to close its window. The runner, curl and a command such as
