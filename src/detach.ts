@@ -703,22 +703,42 @@ async function waitForGroupExit(pid: number, timeoutMs: number): Promise<void> {
  */
 function terminateTree(pid: number, signal: "SIGTERM" | "SIGKILL"): boolean {
   if (process.platform === "win32") {
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const { execFileSync } = require("node:child_process") as typeof import("node:child_process");
-      const args = ["/PID", String(pid), "/T"];
-      // /F is a forced kill; only escalate to it when SIGTERM's equivalent has
-      // already been tried.
-      if (signal === "SIGKILL") args.push("/F");
-      execFileSync("taskkill", args, { stdio: "ignore" });
-      return true;
-    } catch {
-      return false;
-    }
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { execFileSync } = require("node:child_process") as typeof import("node:child_process");
+    return taskkillTree(pid, signal, (args) => execFileSync("taskkill", args, { stdio: "ignore", windowsHide: true }));
   }
 
   try {
     process.kill(-pid, signal);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Stop a Windows process tree with `taskkill`.
+ *
+ * Without `/F`, taskkill asks each process to close its window. The runner and
+ * the command it runs have no window, so Windows refuses ("can only be
+ * terminated forcefully") and the polite attempt fails. Giving up there left
+ * Cancel doing nothing, so a refused polite stop is forced at once. The caller
+ * has already confirmed the pid's identity, which the forced stop relies on.
+ *
+ * @internal Exported for tests; `run` throws when taskkill fails.
+ */
+export function taskkillTree(pid: number, signal: "SIGTERM" | "SIGKILL", run: (args: string[]) => void): boolean {
+  const args = ["/PID", String(pid), "/T"];
+  if (signal === "SIGTERM") {
+    try {
+      run(args);
+      return true;
+    } catch {
+      // Refused or failed: force it below.
+    }
+  }
+  try {
+    run([...args, "/F"]);
     return true;
   } catch {
     return false;

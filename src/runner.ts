@@ -394,7 +394,7 @@ function main(): void {
 
   // `-K -`: the config holds the URL and headers, so it goes through curl's
   // stdin, never argv or a file. curl reads it to EOF before it does anything.
-  const child = spawn("curl", ["-K", "-"], { stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn("curl", ["-K", "-"], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
   // curl failing to start closes the pipe; the `error` handler below reports it.
   child.stdin?.on("error", () => {});
   child.stdin?.end(config);

@@ -307,6 +307,8 @@ export function runCommand(payload: CommandRunnerPayload): void {
       // Same process group as this runner, which is what lets `killDownload`'s
       // group signal reach the command.
       stdio: ["ignore", "pipe", "pipe"],
+      // Windows: no console window for the command.
+      windowsHide: true,
     });
   } catch (error) {
     // `spawn` throws synchronously for malformed options; a missing

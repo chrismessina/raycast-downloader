@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+**Cancel works on Windows.** `killDownload` first stops a download with `taskkill /T` without
+`/F`, which only asks each process to close its window. The runner, curl and a command such as
+yt-dlp have no window, so Windows refused, `killDownload` returned `false` and the download kept
+running. A refused stop is now forced with `/F` at once. The pid's identity is still confirmed
+before either attempt.
+
+**No console windows on Windows.** The command `startCommand` runs, curl, and `taskkill` itself now
+start with `windowsHide`, so none of them opens a console window.
+
+Consumer notice: an extension that commits a copy of the runner
+(`assets/raycast-downloader-runner.js`) must re-copy it with this upgrade to get the hidden
+windows for the command and curl. The Cancel fix is in `killDownload` and needs only the upgrade.
+
 ## 0.4.0
 
 **A yt-dlp progress preset.** `startCommand({ argv: [ytdlp, …yourOptions, ...ytdlpProgressArgs(), …urls],
