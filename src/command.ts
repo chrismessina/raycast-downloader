@@ -39,6 +39,7 @@ import {
   statusDir as defaultStatusDir,
   type CommandStatus,
   type DownloadState,
+  type DownloadStatus,
 } from "./status";
 
 export { ytdlpProgressArgs };
@@ -132,31 +133,23 @@ export interface StartCommandOptions {
  * reported through the status instead.
  */
 export async function startCommand(options: StartCommandOptions): Promise<DownloadTicket> {
-  const {
-    id = randomUUID(),
-    argv,
-    cwd,
-    env,
-    progress,
-    successExitCodes,
-    resolveOutput,
-    cleanupOnFailure,
-    stallSeconds,
-    maxSeconds,
-    meta,
-    statusDir = defaultStatusDir(),
-    notifyOnFinish,
-  } = options;
+  const { id = randomUUID(), statusDir = defaultStatusDir() } = options;
 
   assertSafeId(id);
-  validate(options);
+  validateCommand(options);
 
   // One live attempt per id. Retry reuses the id, and the attempt it replaces
   // may still be shutting down: its cleanup deletes by the same prefix, and its
   // final status write lands on the same file, so a retry admitted early loses
   // its partial and its status to the attempt it replaced. `startDownload`
   // gets this from its path claim; a command has no path to claim.
-  const live = readStatus(id, statusDir);
+  assertNoLiveAttempt(readStatus(id, statusDir), id);
+
+  return launchCommand({ ...options, id, statusDir }, { runner: existingRunner() });
+}
+
+/** Throws `conflict` while an attempt under `id` is alive, or its command is. */
+function assertNoLiveAttempt(live: DownloadStatus | null, id: string): void {
   if (live && !isTerminal(live.state) && isAlive(live)) {
     throw new DownloadError(
       "conflict",
@@ -172,9 +165,54 @@ export async function startCommand(options: StartCommandOptions): Promise<Downlo
       `Download ${id} is still running (process ${live.commandPid}) after its helper stopped. Cancel it, then retry.`,
     );
   }
+}
+
+/**
+ * The launch half of `startCommand`: builds the payload and status seed and
+ * spawns the runner. The caller has already validated `options` and checked
+ * the id; nothing here re-runs `validateCommand` or `assertSafeId`.
+ *
+ * `replacing` is for the command queue, which launches an item whose current
+ * status is its own `queued` placeholder. The conflict checks are skipped only
+ * when the status on disk, read here, is a placeholder whose `pid` and
+ * `startedAtMs` equal `replacing`; any other live status still throws
+ * `conflict`.
+ *
+ * @internal
+ */
+export async function launchCommand(
+  options: StartCommandOptions & { id: string },
+  launch: { runner: string; replacing?: { pid: number; startedAtMs: number } },
+): Promise<DownloadTicket> {
+  const {
+    id,
+    argv,
+    cwd,
+    env,
+    progress,
+    successExitCodes,
+    resolveOutput,
+    cleanupOnFailure,
+    stallSeconds,
+    maxSeconds,
+    meta,
+    statusDir = defaultStatusDir(),
+    notifyOnFinish,
+  } = options;
+
+  if (launch.replacing) {
+    const current = readStatus(id, statusDir);
+    const isOwnPlaceholder =
+      current !== null &&
+      isCommandStatus(current) &&
+      current.queued === true &&
+      current.pid === launch.replacing.pid &&
+      current.startedAtMs === launch.replacing.startedAtMs;
+    if (!isOwnPlaceholder) assertNoLiveAttempt(current, id);
+  }
 
   const filename = options.filename ?? argv[0].split(/[/\\]/).pop() ?? argv[0];
-  const runner = existingRunner();
+  const { runner } = launch;
   const [stdoutPath, stderrPath] = commandLogPaths(id, statusDir);
 
   const payload: CommandRunnerPayload = {
@@ -278,7 +316,7 @@ function checkYtdlpArgv(argv: string[], fail: (message: string) => never): void 
 }
 
 /** Everything a detached runner would otherwise report minutes later, or never. */
-function validate(options: StartCommandOptions): void {
+export function validateCommand(options: StartCommandOptions): void {
   const fail = (message: string): never => {
     throw new DownloadError("validation", message);
   };

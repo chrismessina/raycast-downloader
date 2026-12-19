@@ -172,6 +172,19 @@ export interface CommandStatus extends StatusBase {
    */
   commandPid?: number;
   commandStartedAtMs?: number;
+  /**
+   * Written only on a placeholder: the status a command queue leaves for an
+   * item that is waiting its turn, naming the queue process in `pid` and
+   * `startedAtMs`. The runner's first status, which replaces the placeholder,
+   * never carries it. Consumers may show it as "Queued".
+   */
+  queued?: true;
+  /**
+   * Set on a placeholder once the queue has begun launching it, so a cancel
+   * after this point stops the item instead of dropping it from the queue.
+   * Written by the queue only.
+   */
+  claimed?: true;
 }
 
 /**
