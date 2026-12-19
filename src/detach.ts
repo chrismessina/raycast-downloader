@@ -883,6 +883,25 @@ function reconcileCommand(attempt: CommandStatus, statusDir?: string): CommandSt
   // Settled here, so the cleanup is this call's to run, and it runs before the
   // terminal write that frees the id for a retry.
   releaseAbandoned(attempt, true);
+  // A placeholder names the queue, and only a dead queue gets here: the item
+  // never started, so it was interrupted rather than failing to start. A claimed
+  // one is not settled while the queue lives (`isAlive` above returns first),
+  // since the queue's re-check is not atomic with the runner's first write.
+  if (attempt.queued === true) {
+    const { queued: _queued, claimed: _claimed, ...rest } = attempt;
+    const interrupted: CommandStatus = {
+      ...rest,
+      state: "failed",
+      finishedAt: attempt.finishedAt ?? Date.now(),
+      error: attempt.error ?? { code: "interrupted", message: "The download queue stopped before this download started." },
+    };
+    try {
+      writeStatus(interrupted, statusDir);
+    } catch {
+      // Reporting the reconciled state matters more than persisting it.
+    }
+    return interrupted;
+  }
   // ytdlp's `bytesDownloaded` is per item (0 again at every `B`, and for an
   // item already on disk), so an output path, an item index or finalizing is
   // activity too. Only the ytdlp kind sets those.

@@ -4,7 +4,8 @@
  * A queued item's placeholder names the queue process in `pid`. Signaling it
  * the way an ordinary cancel does would take down the queue and every item
  * still waiting in it. These tests cancel at each point of an item's life:
- * waiting, claimed but not yet launched, and running.
+ * waiting, claimed but not yet launched, and running. The last tests kill the
+ * queue itself and reconcile what it leaves behind.
  */
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -13,7 +14,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
-import { killDownload } from "../dist/detach.js";
+import { killDownload, reconcile } from "../dist/detach.js";
 import { startCommandQueue } from "../dist/index.js";
 import { commandAlive, readStatus, writeStatus } from "../dist/status.js";
 
@@ -326,6 +327,71 @@ test("cancel all", async () => {
       assert.equal(commandAlive(status), false, `${status.id}'s command is still alive`);
     }
     assert.ok(await until(() => !pidAlive(queuePid), 3000), "the queue exits once everything is canceled");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const INTERRUPTED = { code: "interrupted", message: "The download queue stopped before this download started." };
+const noSigkill = process.platform === "win32" ? "SIGKILL cannot be delivered to a process on Windows" : false;
+
+test("killing the queue interrupts only the waiting items", { skip: noSigkill }, async () => {
+  const dir = tempDir();
+  try {
+    const ids = ["k1", "k2", "k3", "k4", "k5"];
+    await startCommandQueue({ items: ids.map((id) => item(dir, id, { hangMs: 1500 })), concurrency: 2, statusDir: dir });
+    const queuePid = queuePidOf(ids, dir);
+    const running = () => ids.filter((id) => readStatus(id, dir)?.queued !== true);
+    assert.ok(await until(() => running().length === 2), "two items never started");
+
+    process.kill(queuePid, "SIGKILL");
+    assert.ok(await until(() => !pidAlive(queuePid), 3000), "the queue survived SIGKILL");
+
+    const started = running();
+    const waiting = ids.filter((id) => !started.includes(id));
+    assert.equal(waiting.length, 3, `the dead queue started more items: ${started}`);
+
+    const reconciled = Object.fromEntries(ids.map((id) => [id, reconcile(readStatus(id, dir), dir)]));
+    for (const id of waiting) {
+      for (const status of [reconciled[id], readStatus(id, dir)]) {
+        assert.equal(status.state, "failed", `${id}: ${JSON.stringify(status)}`);
+        assert.deepEqual(status.error, INTERRUPTED, id);
+        assert.equal(typeof status.finishedAt, "number", id);
+        assert.equal(status.queued, undefined, `${id} still reads as queued`);
+      }
+    }
+    for (const id of started) {
+      assert.notEqual(reconciled[id].state, "failed", `${id} was failed while its runner ran`);
+      assert.equal((await settled(id, dir)).state, "completed", id);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("reconcile leaves a claimed item alone until its queue dies", { skip: noSigkill }, async () => {
+  const dir = tempDir();
+  try {
+    const claimed = await queuePausedOnP2(dir, 1);
+
+    // The queue's re-check and launch are still ahead of it: settling now would
+    // race the runner's first status write.
+    assert.deepEqual(reconcile(claimed, dir), claimed);
+    assert.deepEqual(readStatus("p2", dir), claimed);
+
+    process.kill(claimed.pid, "SIGKILL");
+    assert.ok(await until(() => !pidAlive(claimed.pid), 3000), "the queue survived SIGKILL");
+
+    for (const id of ["p2", "p3"]) {
+      const reconciled = reconcile(readStatus(id, dir), dir);
+      for (const status of [reconciled, readStatus(id, dir)]) {
+        assert.equal(status.state, "failed", `${id}: ${JSON.stringify(status)}`);
+        assert.deepEqual(status.error, INTERRUPTED, id);
+        assert.equal(status.queued, undefined, id);
+        assert.equal(status.claimed, undefined, id);
+      }
+    }
+    assert.equal(existsSync(outputOf(dir, "p2")), false, "p2's command ran");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
