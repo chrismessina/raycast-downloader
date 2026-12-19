@@ -186,6 +186,43 @@ What it does, and deliberately does not:
 
 The status is a `CommandStatus` (`schema: 2`, `transport: "command"`): no `partPath`, and an `outputPath` only when `resolveOutput` found one. Narrow on `transport` before reading paths.
 
+## Queues: `startCommandQueue`
+
+`startCommandQueue` starts a list of commands as individual background downloads, at most `concurrency` at a time, from one detached queue process. Each item is an ordinary `startCommand` download: its own status, runner and cancel, so `watchStatus`, `killDownload` and `reconcile` work on its ticket unchanged.
+
+```ts
+import { startCommandQueue, watchStatus } from "@chrismessina/raycast-downloader";
+
+const { started, conflicts } = await startCommandQueue({
+  concurrency: 2,
+  items: [
+    { id: "episode-1", argv: [ytdlp, ...ytdlpProgressArgs(), "https://example.com/watch/1"], progress: { kind: "ytdlp" } },
+    { id: "episode-2", argv: [ytdlp, ...ytdlpProgressArgs(), "https://example.com/watch/2"], progress: { kind: "ytdlp" } },
+    { id: "episode-3", argv: [ytdlp, ...ytdlpProgressArgs(), "https://example.com/watch/3"], progress: { kind: "ytdlp" } },
+  ],
+  notifyOnFinish: { title: "Episodes", enabled: true }, // optional: one summary when the queue exits
+});
+for (const id of started) watchStatus(id, { onSettled: () => {} });
+```
+
+```ts
+startCommandQueue(options: {
+  items: (StartCommandOptions & { id: string })[]; // started in this order
+  concurrency: number;                             // integer, at least 1
+  notifyOnFinish?: NotifyOption;
+  statusDir?: string;
+}): Promise<{ started: string[]; conflicts: string[] }>
+```
+
+- **The caller may exit.** Payloads (argv, env) travel on the queue's stdin and live in its memory; nothing new about how to run an item is written to disk. The queue exits when nothing is waiting or running.
+- **The limit is per batch.** Two queues started together can run twice the concurrency; the package does not coordinate across queues.
+- **A waiting item** has the status of a placeholder: `state: "starting"` and `queued: true`, with the queue's process in `pid`. Show it as "Queued". The queue sets `claimed: true` on it as it begins launching, and the runner's first status replaces the placeholder with neither field.
+- **Conflicts.** An id that already has a live attempt (say, a single download the user started by hand) is returned in `conflicts`, not queued, and the running one is untouched. If every item conflicts, nothing is spawned.
+- **Validation.** It rejects with `code: "validation"`, before spawning anything, for an empty list, a `concurrency` that is not an integer of at least 1, a duplicate or unsafe id, or an item `startCommand` would reject. An item's own `notifyOnFinish` and `statusDir` are ignored: use the queue's.
+- **Cancel one item.** `killDownload` on a waiting item cancels only that item (state `cancelled`) and never signals the queue; it returns `true`. If the queue has already begun launching the item, it waits for the runner's first status and stops the item as an ordinary download. Like any `killDownload`, it returns `false` when there is no status, when `ticket.pid` names a different attempt, when the process is already gone (the status is settled instead) or its identity cannot be proven (the status is settled to `cancelled` without a signal), and when no signal could be delivered.
+- **If the queue process dies,** its waiting items reconcile to `failed` with code `interrupted`; items already running finish on their own.
+- **If an item cannot start** (a missing executable, say), that item fails, the next one starts and the queue still exits.
+
 ## yt-dlp
 
 yt-dlp's output says far more than a file size can: which stream it is on, which playlist item, when it starts merging, which file it finished. `progress: { kind: "ytdlp" }` reads that. You put `ytdlpProgressArgs()` into `argv`, those arguments make yt-dlp print a few records the package owns, and the runner turns them into status fields. Everything in [Foreign commands](#foreign-commands-startcommand) still holds unless this section says otherwise.
@@ -317,6 +354,7 @@ status    writeStatus · readStatus · listStatuses · watchStatus · pruneStatu
           acquireLease · releaseLease
 detach    startDownload · killDownload · reconcile · runnerPath
 command   startCommand · ytdlpProgressArgs
+queue     startCommandQueue
 curl      buildCurlConfig · parseCurlMeter · parseWriteOut · classifyCurlFailure
 ```
 

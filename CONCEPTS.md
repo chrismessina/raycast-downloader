@@ -57,6 +57,10 @@ it, while the command is still running, and keeps those paths when the command t
 path there does not prove the run succeeded. Code that reads a status checks which kind it is
 before reading its paths.
 
+An item waiting in a command queue has a placeholder status instead: `queued` is set, and its
+process identity is the queue's, not a runner's. The queue sets `claimed` on it once it begins
+launching the item. The runner's first status replaces the placeholder and carries neither field.
+
 ## Adapter
 
 The part of the package that understands one particular [foreign command](#foreign-command) well

@@ -1,6 +1,30 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
+
+**A command queue.** `startCommandQueue({ items, concurrency })` starts a list of commands as
+individual background downloads, at most `concurrency` at a time, from one detached queue process
+that outlives the caller. Each item is an ordinary `startCommand` download with its own status,
+runner and cancel; `watchStatus`, `killDownload` and `reconcile` work on it unchanged. See the
+README section "Queues".
+
+- **`startCommandQueue`**, exported from the root and from `./queue`. It resolves with
+  `{ started, conflicts }`: an id that already has a live attempt is returned in `conflicts` and
+  left alone. It rejects with `validation` before spawning anything for an empty list, a bad
+  `concurrency`, a duplicate or unsafe id, or an item `startCommand` would reject.
+- **Waiting items.** Until the queue starts an item, its status is a placeholder with
+  `state: "starting"` and `queued: true`, naming the queue process. `CommandStatus` gains the
+  optional `queued` and `claimed` fields; no state value is added.
+- **Cancel.** `killDownload` on a waiting item cancels only that item and never signals the queue.
+  If the queue process is killed, its waiting items reconcile to `failed` with code `interrupted`;
+  items already running finish on their own.
+- **Notifications.** An item's own `notifyOnFinish` is ignored inside a queue; the queue's
+  `notifyOnFinish` sends one summary when it exits.
+
+Consumer notice: an extension that commits a copy of the runner
+(`assets/raycast-downloader-runner.js`) must re-copy it with this upgrade, because the queue
+process is the runner bundle with a new payload kind.
+
 
 **Cancel works on Windows.** `killDownload` first stops a download with `taskkill /T` without
 `/F`, which only asks each process to close its window. The runner, curl and a command such as

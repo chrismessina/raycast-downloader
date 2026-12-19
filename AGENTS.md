@@ -48,10 +48,12 @@ through a lock.
 | File | Layer | Role |
 |---|---|---|
 | `src/status.ts` | A | status files on disk, liveness, leases, `watchStatus` polling |
-| `src/detach.ts` | A | `startDownload` / `killDownload` / `reconcile`; `launchRunner` spawns the runner |
+| `src/detach.ts` | A | `startDownload` / `killDownload` / `reconcile`; `launchRunner` spawns the runner. `killDownload` and `reconcile` also handle a command queue's `queued` placeholder. Bundled into the runner (the queue process uses it) |
 | `src/command.ts` | A | `startCommand`: option validation, the command payload and its status seed |
 | `src/curl.ts` | A | curl config building + meter/write-out parsing |
-| `src/runner.ts` | A | the detached child. Runs outside the Raycast host; a `kind: "command"` payload goes to `command-runner.ts` |
+| `src/runner.ts` | A | the detached child. Runs outside the Raycast host; a `kind: "command"` payload goes to `command-runner.ts`, a `kind: "queue"` payload to `queue-runner.ts` |
+| `src/queue.ts` | A | `startCommandQueue`: validates every item, spawns the detached queue process, writes a `queued` placeholder status per item |
+| `src/queue-runner.ts` | A | the loop inside the queue process: claims items under their status lock, starts each through `launchCommand`, exits when nothing waits or runs. Bundled into the runner |
 | `src/command-runner.ts` | A | runs a foreign command in the runner: file/stdout/yt-dlp progress, the yt-dlp stdout guard and `ERROR:` tracker, capped logs, watchdogs and the stall clock, cleanup |
 | `src/command-files.ts` | A | prefix + suffix file matching and process-group liveness, shared by runner and host |
 | `src/ytdlp.ts` | A | the yt-dlp adapter: `ytdlpProgressArgs()` (exported), the line parser that turns its records into progress events, and `removePartialDownloads` for `cleanupIntermediates`. Bundled into the runner. The line format is internal |
@@ -84,7 +86,7 @@ the terminal state is what lets `startCommand` admit a retry under the same id a
   duplication is the deliberate trade: fifteen lines of arithmetic beats coupling the runner to
   another package. Leave it.
 - **`src/runner.ts` must not import `@raycast/api`**, and neither may any local module in its
-  import graph (`command-runner.ts`, `command-files.ts`, `notify.ts`, `ytdlp.ts`,
+  import graph (`detach.ts`, `command.ts`, `queue-runner.ts`, `command-runner.ts`, `command-files.ts`, `notify.ts`, `ytdlp.ts`,
   `progress-events.ts`, `curl.ts`, `paths.ts`, `partial.ts`, `status.ts`, and through them
   `lock.ts` and `errors.ts`). It runs outside the host. Anything it imports gets
   inlined by the bundler, so its import graph stays `node:*` + local modules. The one
