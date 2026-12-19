@@ -39,6 +39,8 @@ export interface QueueRunnerPayload {
 
 const TICK_MS = 250;
 const HEARTBEAT_MS = 5000;
+/** Six of a runner's 500 ms heartbeats. A status younger than this is proof enough that its runner lives. */
+const FRESH_HEARTBEAT_MS = 3000;
 
 /** True for a placeholder this queue process wrote and still owns. */
 function isOwnPlaceholder(status: DownloadStatus | null): status is CommandStatus {
@@ -55,11 +57,19 @@ export function runQueue(payload: QueueRunnerPayload): void {
    * Started items still holding a slot. A vanished status counts as finished,
    * and so does one whose runner (and command) is gone without a terminal
    * write, so a dead runner can never hang the queue.
+   *
+   * `isAlive` runs `ps` (PowerShell on Windows) synchronously, and this is
+   * asked several times a second for the length of the batch, so it is the
+   * last resort: only for a runner that has gone quiet.
    */
   const running = (): number =>
     started.filter((id) => {
       const status = readStatus(id, statusDir);
       if (status === null || isTerminal(status.state)) return false;
+      if (status.pid === process.pid) return true;
+      const heartbeatAge = Date.now() - status.heartbeatAt;
+      // A heartbeat from the future (the clock was set back) proves nothing.
+      if (heartbeatAge >= 0 && heartbeatAge < FRESH_HEARTBEAT_MS) return true;
       return isAlive(status) || (isCommandStatus(status) && commandAlive(status));
     }).length;
 
@@ -136,7 +146,10 @@ export function runQueue(payload: QueueRunnerPayload): void {
         if (state === "completed") completed++;
         else if (state === "failed") failed++;
       }
-      notify(notifyOnFinish, "Downloads Finished", `${completed} downloaded${failed > 0 ? `, ${failed} failed` : ""}`);
+      // Nothing to report when every item was canceled: the user did that.
+      if (completed + failed > 0) {
+        notify(notifyOnFinish, "Downloads Finished", `${completed} downloaded${failed > 0 ? `, ${failed} failed` : ""}`);
+      }
     }
     process.exit(0);
   };

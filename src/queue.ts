@@ -21,12 +21,15 @@ import type { NotifyOption } from "./notify";
 import type { QueueRunnerPayload } from "./queue-runner";
 import {
   assertSafeId,
+  clearStatus,
   processStartTimeMs,
   readStatus,
   statusDir as defaultStatusDir,
+  withStatusLock,
   writeStatus,
   type CommandStatus,
   type DownloadState,
+  type DownloadStatus,
 } from "./status";
 
 export interface StartCommandQueueOptions {
@@ -38,7 +41,10 @@ export interface StartCommandQueueOptions {
   items: (StartCommandOptions & { id: string })[];
   /** How many items may run at once. An integer, at least 1. */
   concurrency: number;
-  /** One summary notification when the queue exits, instead of one per item. */
+  /**
+   * One summary notification when the queue exits, instead of one per item.
+   * None when nothing completed or failed (every item was canceled, say).
+   */
   notifyOnFinish?: NotifyOption;
   statusDir?: string;
 }
@@ -50,8 +56,11 @@ export interface StartCommandQueueOptions {
  * Rejects with a `validation` DownloadError, before anything is spawned, for
  * an empty list, a bad `concurrency`, a duplicate or unsafe id, or an item
  * `startCommand` would reject. An item whose id already has a live attempt is
- * returned in `conflicts` and left alone; if every item conflicts, nothing is
- * spawned. `started` and `conflicts` are in input order.
+ * returned in `conflicts` and left alone; if every item conflicts, nothing
+ * runs. `started` and `conflicts` are in input order.
+ *
+ * Also rejects, with the underlying error and no item started, when an item
+ * cannot be serialized (a BigInt in `meta`) or a placeholder cannot be written.
  */
 export async function startCommandQueue(
   options: StartCommandQueueOptions,
@@ -79,14 +88,23 @@ export async function startCommandQueue(
   const runner = existingRunner();
   const statusDir = options.statusDir ?? defaultStatusDir();
 
-  const started: (StartCommandOptions & { id: string })[] = [];
-  const conflicts: string[] = [];
-  for (const item of items) {
-    if (hasLiveAttempt(readStatus(item.id, statusDir))) conflicts.push(item.id);
-    else started.push(item);
-  }
-  const result = { started: started.map((item) => item.id), conflicts };
-  if (started.length === 0) return result;
+  let started = items.filter((item) => !hasLiveAttempt(readStatus(item.id, statusDir)));
+  const result = (): { started: string[]; conflicts: string[] } => {
+    const ids = started.map((item) => item.id);
+    return { started: ids, conflicts: items.map((item) => item.id).filter((id) => !ids.includes(id)) };
+  };
+  if (started.length === 0) return result();
+
+  const payloadJson = (): string =>
+    JSON.stringify({
+      kind: "queue",
+      statusDir,
+      concurrency,
+      notifyOnFinish,
+      items: started.map(({ notifyOnFinish: _ignored, ...item }) => ({ ...item, statusDir })),
+    } satisfies QueueRunnerPayload);
+  // Before the spawn, so a value JSON cannot carry throws while nothing exists yet.
+  let payload = payloadJson();
 
   // Same spawn options as `launchRunner`; see its comments for why.
   const child = spawn(process.execPath, [runner], {
@@ -115,15 +133,31 @@ export async function startCommandQueue(
     ...commandStatusSeed({ ...item, statusDir }, { pid, startedAtMs: queueStartedAtMs }, state),
     queued: true,
   });
-  for (const item of started) writeStatus(placeholder(item, "starting"), statusDir);
-
-  const payload: QueueRunnerPayload = {
-    kind: "queue",
-    statusDir,
-    concurrency,
-    notifyOnFinish,
-    items: started.map(({ notifyOnFinish: _ignored, ...item }) => ({ ...item, statusDir })),
-  };
+  /** The items whose placeholder was written, each with the status it replaced. */
+  const placed: { item: StartCommandOptions & { id: string }; previous: DownloadStatus | null }[] = [];
+  try {
+    for (const item of started) {
+      withStatusLock(item.id, statusDir, () => {
+        // Asked again, under the lock that covers the write: another process may
+        // have started this id since the check above, and overwriting its status
+        // would run the item twice.
+        const previous = readStatus(item.id, statusDir);
+        if (hasLiveAttempt(previous)) return;
+        writeStatus(placeholder(item, "starting"), statusDir);
+        placed.push({ item, previous });
+      });
+    }
+    // May now be empty: the queue then reads an empty list and exits by itself.
+    started = placed.map(({ item }) => item);
+    payload = payloadJson();
+  } catch (error) {
+    for (const { item, previous } of placed) restoreStatus(item.id, previous, { pid, startedAtMs: queueStartedAtMs }, statusDir);
+    // The queue is blocked on stdin, and would stay so for as long as this
+    // process lives. Killed through its handle, which cannot name another process.
+    child.stdin?.destroy();
+    child.kill();
+    throw error;
+  }
 
   // Settles once the payload is in the kernel's pipe buffer, where it survives
   // the caller exiting (the reason `launchRunner` waits for the same thing).
@@ -134,7 +168,7 @@ export async function startCommandQueue(
     child.once("exit", () => resolve());
     child.once("error", () => resolve());
   });
-  child.stdin?.end(JSON.stringify(payload));
+  child.stdin?.end(payload);
   await delivered;
 
   if (spawnFailed) {
@@ -150,5 +184,28 @@ export async function startCommandQueue(
     throw new DownloadError("runner_failed", error.message);
   }
 
-  return result;
+  return result();
+}
+
+/** Undo one placeholder of a queue that never got its payload: put back what it replaced, or remove it. */
+function restoreStatus(
+  id: string,
+  previous: DownloadStatus | null,
+  queue: { pid: number; startedAtMs: number },
+  statusDir: string,
+): void {
+  try {
+    withStatusLock(id, statusDir, () => {
+      const current = readStatus(id, statusDir);
+      if (current?.pid !== queue.pid || current.startedAtMs !== queue.startedAtMs) return;
+      try {
+        if (previous) return writeStatus(previous, statusDir);
+      } catch {
+        // Whatever broke the placeholder write broke this one too: remove it instead.
+      }
+      clearStatus(id, statusDir);
+    });
+  } catch {
+    // Best effort: a placeholder left behind names a dead process, which `reconcile` settles.
+  }
 }

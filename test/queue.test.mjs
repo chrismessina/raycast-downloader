@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import childProcess, { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 import { startCommand } from "../dist/command.js";
+import { killDownload } from "../dist/detach.js";
 import { startCommandQueue } from "../dist/index.js";
-import { readStatus } from "../dist/status.js";
+import { readStatus, writeStatus } from "../dist/status.js";
 
 const fakeTransport = fileURLToPath(new URL("./fixtures/fake-transport.mjs", import.meta.url));
+const startCommandAndExit = fileURLToPath(new URL("./fixtures/start-command-and-exit.mjs", import.meta.url));
 const startQueueAndExit = fileURLToPath(new URL("./fixtures/start-queue-and-exit.mjs", import.meta.url));
 
 /** The package's state string, spelled as the API spells it. */
@@ -208,6 +210,222 @@ test("the queue exits", async () => {
 
     for (const id of ids) assert.equal((await settled(id, dir)).state, "completed", id);
     assert.ok(await until(() => !pidAlive(queuePid), 2000), `queue ${queuePid} still running after the last item`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * Runs `fn` with `child_process.spawn` recorded in this process: `beforeSpawn`
+ * runs right before each real spawn, and the children are returned. The queue's
+ * spawn sits between its conflict check and its placeholder writes, so this is
+ * where a test can act inside that window.
+ */
+async function withSpawns(fn, beforeSpawn = () => {}) {
+  const { spawn: realSpawn } = childProcess;
+  const children = [];
+  childProcess.spawn = (...args) => {
+    beforeSpawn();
+    const child = realSpawn(...args);
+    children.push(child);
+    return child;
+  };
+  try {
+    return { result: await fn(), children };
+  } catch (error) {
+    return { error, children };
+  } finally {
+    childProcess.spawn = realSpawn;
+  }
+}
+
+function exited(child) {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+test("an item that cannot be serialized rejects before anything is spawned", async () => {
+  const dir = tempDir();
+  let children = [];
+  try {
+    const bad = { ...item(dir, "bad"), meta: { n: 10n } };
+    let error;
+    ({ error, children } = await withSpawns(() =>
+      startCommandQueue({ items: [item(dir, "ok1"), bad], concurrency: 1, statusDir: dir }),
+    ));
+    assert.ok(error instanceof TypeError, `expected a TypeError, got ${error}`);
+    assert.equal(children.length, 0, "a queue process was spawned");
+    assert.deepEqual(readdirSync(dir), []);
+  } finally {
+    for (const child of children) child.kill("SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a failing placeholder write ends the queue process and leaves no placeholder", async () => {
+  const dir = tempDir();
+  let children = [];
+  try {
+    // w2 is a retry: the status of its previous attempt must come back.
+    const previous = { ...(await finishedStatus(dir, "w2")), meta: { attempt: 1 } };
+    writeStatus(previous, dir);
+    // A directory where w3's status belongs: the rename into place fails.
+    mkdirSync(join(dir, "w3.json"));
+
+    let error;
+    ({ error, children } = await withSpawns(() =>
+      startCommandQueue({ items: ["w1", "w2", "w3"].map((id) => item(dir, id)), concurrency: 1, statusDir: dir }),
+    ));
+    assert.ok(error, "the failed write was not reported");
+    assert.equal(children.length, 1);
+    assert.ok(await until(() => exited(children[0]), 3000), `queue ${children[0].pid} is still running`);
+    assert.equal(readStatus("w1", dir), null);
+    assert.deepEqual(readStatus("w2", dir), previous);
+  } finally {
+    for (const child of children) child.kill("SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** Runs `id` once on its own and returns its completed status. */
+async function finishedStatus(dir, id) {
+  await startCommand(item(dir, id));
+  return settled(id, dir);
+}
+
+/** Another process starts `id` for real, synchronously: the way a second Raycast command would. */
+function startElsewhere(dir, id, behavior) {
+  const started = childProcess.spawnSync(process.execPath, [startCommandAndExit, JSON.stringify(item(dir, id, behavior))]);
+  assert.equal(started.status, 0, String(started.stderr));
+  return JSON.parse(String(started.stdout)).pid;
+}
+
+test("an id that goes live after the first conflict check is a conflict, and runs once", async () => {
+  const dir = tempDir();
+  let children = [];
+  try {
+    let elsewhere;
+    let result;
+    ({ result, children } = await withSpawns(
+      () => startCommandQueue({ items: [item(dir, "x"), item(dir, "y")], concurrency: 2, statusDir: dir }),
+      () => {
+        elsewhere = startElsewhere(dir, "x", { hangMs: 1500 });
+      },
+    ));
+    assert.equal(readStatus("x", dir).pid, elsewhere, "the running attempt's status was overwritten");
+    assert.deepEqual(result, { started: ["y"], conflicts: ["x"] });
+
+    assert.equal((await settled("y", dir)).state, "completed");
+    const x = await settled("x", dir);
+    assert.equal(x.state, "completed");
+    assert.equal(x.pid, elsewhere, "the queue started x a second time");
+    assert.ok(await until(() => exited(children[0]), 3000), "the queue exits");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the queue process ends cleanly when every id went live after the first check", async () => {
+  const dir = tempDir();
+  let children = [];
+  try {
+    let elsewhere;
+    let result;
+    ({ result, children } = await withSpawns(
+      () => startCommandQueue({ items: [item(dir, "x")], concurrency: 1, statusDir: dir }),
+      () => {
+        elsewhere = startElsewhere(dir, "x", { hangMs: 1500 });
+      },
+    ));
+    assert.deepEqual(result, { started: [], conflicts: ["x"] });
+    assert.ok(await until(() => exited(children[0]), 1200), "the queue outlived its empty list");
+    assert.equal(children[0].exitCode, 0);
+    assert.equal((await settled("x", dir)).pid, elsewhere);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * Puts an executable `name` first on the PATH that queues started by `fn`
+ * inherit. It logs its parent's pid and arguments, then runs `then`.
+ */
+async function withShim(dir, name, then, fn) {
+  const bin = join(dir, "bin");
+  const log = join(dir, `${name}.log`);
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(log, "");
+  writeFileSync(join(bin, name), `#!/bin/sh\necho "$PPID $*" >> '${log}'\n${then}\n`, { mode: 0o755 });
+  const { PATH } = process.env;
+  process.env.PATH = `${bin}:${PATH}`;
+  try {
+    await fn();
+  } finally {
+    process.env.PATH = PATH;
+  }
+  return () => readFileSync(log, "utf8").split("\n").filter(Boolean);
+}
+
+const noPs = process.platform === "win32" ? "there is no ps on Windows" : false;
+const noOsascript = process.platform === "darwin" ? false : "notifications go through osascript only on macOS";
+
+test("the queue does not look up healthy runners' identities on every tick", { skip: noPs }, async () => {
+  const dir = tempDir();
+  try {
+    const ids = ["h1", "h2", "h3"];
+    const calls = await withShim(dir, "ps", 'exec /bin/ps "$@"', () =>
+      startCommandQueue({ items: ids.map((id) => item(dir, id, { hangMs: 4000 })), concurrency: 2, statusDir: dir }),
+    );
+    const queuePid = readStatus("h3", dir).pid;
+    assert.equal(readStatus("h3", dir).queued, true);
+    assert.ok(await until(() => ["h1", "h2"].every((id) => readStatus(id, dir)?.state === "downloading")));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    const byQueue = () => calls().filter((line) => line.startsWith(`${queuePid} `)).length;
+    const before = byQueue();
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    const during = byQueue() - before;
+    assert.equal(readStatus("h3", dir).queued, true, "the window ran past the first items");
+    assert.ok(during <= 1, `the queue ran ps ${during} times in 2 s with two healthy runners`);
+    for (const id of ids) assert.equal((await settled(id, dir)).state, "completed", id);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an item whose runner died frees its slot", { skip: noPs }, async () => {
+  const dir = tempDir();
+  try {
+    await startCommandQueue({ items: [item(dir, "k1", { hangMs: 30_000 }), item(dir, "k2")], concurrency: 1, statusDir: dir });
+    assert.ok(await until(() => readStatus("k1", dir)?.commandPid !== undefined), "k1 never started");
+    process.kill(-readStatus("k1", dir).pid, "SIGKILL");
+    assert.equal((await settled("k2", dir, 10_000)).state, "completed");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the summary notification is skipped when nothing completed or failed", { skip: noOsascript }, async () => {
+  const dir = tempDir();
+  try {
+    const notifyOnFinish = { title: "Batch", enabled: true };
+    const run = async (ids, hangMs, act) => {
+      let queuePid;
+      const posted = await withShim(dir, "osascript", "exit 0", async () => {
+        await startCommandQueue({ items: ids.map((id) => item(dir, id, { hangMs })), concurrency: 1, statusDir: dir, notifyOnFinish });
+        queuePid = readStatus(ids[1], dir).pid;
+      });
+      assert.ok(await until(() => readStatus(ids[0], dir)?.commandPid !== undefined), "the first item never started");
+      await act(ids);
+      for (const id of ids) await settled(id, dir);
+      assert.ok(await until(() => !pidAlive(queuePid), 5000), "the queue exits");
+      return posted();
+    };
+
+    const cancelAll = (ids) => Promise.all(ids.map((id) => killDownload({ id }, { statusDir: dir })));
+    assert.deepEqual(await run(["n1", "n2"], 20_000, cancelAll), [], "a fully canceled batch posted a summary");
+
+    const summary = await run(["n3", "n4"], 1500, () => killDownload({ id: "n4" }, { statusDir: dir }));
+    assert.match(summary.join("\n"), /1 downloaded/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
