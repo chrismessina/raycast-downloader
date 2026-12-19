@@ -40,6 +40,10 @@
     "./command": {
       "types": "./dist/command.d.ts",
       "default": "./dist/command.js"
+    },
+    "./queue": {
+      "types": "./dist/queue.d.ts",
+      "default": "./dist/queue.js"
     }
   },
   "typesVersions": {
@@ -67,6 +71,9 @@
       ],
       "command": [
         "dist/command.d.ts"
+      ],
+      "queue": [
+        "dist/queue.d.ts"
       ]
     }
   },

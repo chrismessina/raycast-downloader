@@ -45,6 +45,7 @@ import {
   writePartialState,
 } from "./partial";
 import { runCommand, type CommandRunnerPayload } from "./command-runner";
+import { runQueue, type QueueRunnerPayload } from "./queue-runner";
 import { notify, type NotifyOption } from "./notify";
 import { isTerminal, processStartTimeMs, writeStatus, type CurlStatus } from "./status";
 
@@ -109,9 +110,9 @@ const HEARTBEAT_MS = 500;
 function main(): void {
   // Blocks until `startDownload` closes the pipe. Nothing to report a bad
   // payload to: without it there is no id, so no status file to write.
-  let parsed: RunnerPayload | CommandRunnerPayload;
+  let parsed: RunnerPayload | CommandRunnerPayload | QueueRunnerPayload;
   try {
-    parsed = JSON.parse(readFileSync(0, "utf8")) as RunnerPayload | CommandRunnerPayload;
+    parsed = JSON.parse(readFileSync(0, "utf8")) as RunnerPayload | CommandRunnerPayload | QueueRunnerPayload;
   } catch {
     process.exit(2);
   }
@@ -119,6 +120,11 @@ function main(): void {
   // One runner file for both transports, so a consumer copies one asset.
   if (parsed.kind === "command") {
     runCommand(parsed);
+    return;
+  }
+  // `startCommandQueue`: the queue loop, which starts each item's own runner.
+  if (parsed.kind === "queue") {
+    runQueue(parsed);
     return;
   }
   const payload: RunnerPayload = parsed;

@@ -121,6 +121,7 @@ export {
 } from "./detach";
 
 export { startCommand, ytdlpProgressArgs, type StartCommandOptions } from "./command";
+export { startCommandQueue, type StartCommandQueueOptions } from "./queue";
 export type { CommandProgress } from "./command-runner";
 export type { FileMatch } from "./command-files";
 
