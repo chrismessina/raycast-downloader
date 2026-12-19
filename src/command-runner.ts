@@ -637,7 +637,9 @@ export function runCommand(payload: CommandRunnerPayload): void {
         state: "failed",
         error: { code: "validation", message: `Could not start ${payload.argv[0]}: ${error.message}` },
       },
-      true,
+      // No pid: the command never ran, so a file matching `cleanupOnFailure`
+      // is not this run's, and may be a finished output from an earlier one.
+      child.pid !== undefined,
     );
     notify(payload.notifyOnFinish, "Download Failed", `${payload.filename} — ${error.message}`);
     process.exit(1);

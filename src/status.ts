@@ -338,7 +338,18 @@ function writeStatusLocked(
     existing.pid === next.pid &&
     existing.startedAtMs === next.startedAtMs
   ) {
+    const discarded = next;
     next = existing;
+    // Except for which process the command is. A cancel that could not signal
+    // anything may land before the runner has recorded it, and a later cancel
+    // tells a live command from a settled queue placeholder by `commandPid`.
+    if (isCommandStatus(existing) && isCommandStatus(discarded)) {
+      next = {
+        ...existing,
+        commandPid: existing.commandPid ?? discarded.commandPid,
+        commandStartedAtMs: existing.commandStartedAtMs ?? discarded.commandStartedAtMs,
+      };
+    }
   }
 
   const tmp = `${target}.${process.pid}.tmp`;
@@ -570,12 +581,14 @@ export function processStartTimeMs(pid: number): number | undefined {
  *
  * Never while `finalizing`, whichever transport wrote it: that is verify-and-rename
  * for curl and merge/post-process work for a command, and neither moves bytes.
+ * Never for a `queued` item either: nothing of it runs yet.
  * Otherwise the clock is `stallClockAt` (a command runner's, which also restarts
  * on wake and at the end of finalizing), then `lastByteAt`, then `startedAt`.
  */
 export function isStalled(status: DownloadStatus, stallAfterMs: number, now = Date.now()): boolean {
   if (isTerminal(status.state)) return false;
   if (status.state === "finalizing") return false;
+  if (isCommandStatus(status) && status.queued === true) return false;
   const last = status.stallClockAt ?? status.lastByteAt ?? status.startedAt;
   return now - last > stallAfterMs;
 }

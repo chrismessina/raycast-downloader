@@ -95,7 +95,8 @@ export interface StartCommandOptions {
   resolveOutput?: { kind: "newestMatch"; dir: string; namePrefix: string; suffix: string };
   /**
    * Files to delete when the run fails or is canceled. Never on success: the
-   * finished file usually matches the same prefix. Deleted only once the
+   * finished file usually matches the same prefix. Never when the command could
+   * not be started (a missing executable): it wrote nothing. Deleted only once the
    * command in `argv[0]` has exited, so it cannot recreate them; a descendant
    * it starts is not tracked. Best effort when the runner itself is killed:
    * `killDownload` and `reconcile` delete them only if the whole process group

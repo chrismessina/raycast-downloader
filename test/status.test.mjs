@@ -215,6 +215,42 @@ test("isStalled honors stallClockAt over lastByteAt, and a status without it giv
   assert.equal(isStalled(baseStatus({ lastByteAt: undefined, startedAt: now - 600_000 }), 60_000, now), true);
 });
 
+test("isStalled is false for a command waiting in a queue, however long it waits", () => {
+  const now = Date.now();
+  const waiting = baseStatus({ schema: 2, transport: "command", state: "starting", queued: true, startedAt: now - 600_000 });
+  assert.equal(isStalled(waiting, 60_000, now), false);
+  const { queued: _queued, ...started } = waiting;
+  assert.equal(isStalled(started, 60_000, now), true);
+});
+
+test("a write discarded after a cancel still records the command's identity, and never erases one", () => {
+  const dir = tempDir();
+  try {
+    const { outputPath: _outputPath, partPath: _partPath, ...base } = baseStatus();
+    const running = { ...base, schema: 2, transport: "command", stdoutPath: "/tmp/o.log", stderrPath: "/tmp/e.log" };
+    writeStatus({ ...running, state: "cancelled", finishedAt: 1 }, dir); // us-english-ok: DownloadState value
+
+    // No start time, as when `ps` is unavailable to the runner too.
+    writeStatus({ ...running, commandPid: 4242, bytesDownloaded: 9 }, dir);
+    let status = readStatus("test-1", dir);
+    assert.equal(status.state, "cancelled"); // us-english-ok: DownloadState value
+    assert.equal(status.bytesDownloaded, 0, "only the identity is kept from a discarded write");
+    assert.equal(status.commandPid, 4242);
+
+    writeStatus({ ...running, commandPid: 4242, commandStartedAtMs: 77 }, dir);
+    writeStatus(running, dir);
+    status = readStatus("test-1", dir);
+    assert.equal(status.commandPid, 4242);
+    assert.equal(status.commandStartedAtMs, 77);
+
+    // Another attempt's write replaces the status; it does not lend it an identity.
+    writeStatus({ ...running, startedAtMs: running.startedAtMs + 60_000 }, dir);
+    assert.equal(readStatus("test-1", dir).commandPid, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a terminal download is never considered stalled", () => {
   const now = Date.now();
   const done = baseStatus({ state: "completed", lastByteAt: now - 10_000_000 });

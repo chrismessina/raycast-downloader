@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -816,3 +816,58 @@ for (const [during, psOutAtLaunch, runnerDies] of [
     }
   });
 }
+
+test("a second cancel stops a command the first one hit before the command was on record", { skip: process.platform === "win32" }, async () => {
+  // The runner's first status carries no `commandPid`; its second does. A cancel
+  // recorded between the two, with `ps` out, settles the status without stopping
+  // anything. A slow `ps` for the runner only holds that window open.
+  const dir = tempDir();
+  let ticket;
+  try {
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "ps"), '#!/bin/sh\nsleep 0.5\nexec /bin/ps "$@"\n', { mode: 0o755 });
+    const { PATH } = process.env;
+    process.env.PATH = `${bin}:${PATH}`;
+    try {
+      ticket = await startCommand(fake(dir, "app_", { hangMs: 20_000 }, { id: "early" }));
+    } finally {
+      process.env.PATH = PATH;
+    }
+    assert.equal(readStatus("early", dir).commandPid, undefined, "missed the window between the two writes");
+
+    assert.equal(await withoutPs(() => killDownload({ id: "early" }, { statusDir: dir })), false);
+    assert.equal(readStatus("early", dir).state, CANCELED);
+    assert.equal(readStatus("early", dir).commandPid, undefined, "missed the window between the two writes");
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    assert.equal(readStatus("early", dir).state, CANCELED, "a later write undid the cancel");
+    assert.ok(pidAlive(ticket.pid), "the first cancel was expected to signal nothing");
+
+    assert.equal(await killDownload({ id: "early" }, { statusDir: dir }), true, "the second cancel was refused");
+    assert.ok(await until(() => !groupAlive(ticket.pid), 3000), "the second cancel left the command running");
+  } finally {
+    reap(ticket);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a command that never started deletes nothing", async () => {
+  // Nothing ran, so a file matching the cleanup spec belongs to an earlier download.
+  const dir = tempDir();
+  try {
+    const earlier = join(dir, "app_earlier.ipa");
+    writeFileSync(earlier, "a finished download from before");
+    await startCommand({
+      id: "never-ran",
+      argv: [join(dir, "no-such-tool")],
+      statusDir: dir,
+      cleanupOnFailure: [{ dir, namePrefix: "app_", suffixes: [".ipa"] }],
+    });
+    const status = await settled("never-ran", dir);
+    assert.equal(status.state, "failed");
+    assert.match(status.error.message, /ENOENT/);
+    assert.ok(existsSync(earlier), "a command that never ran deleted an earlier download");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
