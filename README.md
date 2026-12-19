@@ -191,8 +191,9 @@ The status is a `CommandStatus` (`schema: 2`, `transport: "command"`): no `partP
 `startCommandQueue` starts a list of commands as individual background downloads, at most `concurrency` at a time, from one detached queue process. Each item is an ordinary `startCommand` download: its own status, runner and cancel, so `watchStatus`, `killDownload` and `reconcile` work on its ticket unchanged.
 
 ```ts
-import { startCommandQueue, watchStatus } from "@chrismessina/raycast-downloader";
+import { startCommandQueue, watchStatus, ytdlpProgressArgs } from "@chrismessina/raycast-downloader";
 
+const ytdlp = "/opt/homebrew/bin/yt-dlp"; // wherever yt-dlp lives on your machine
 const { started, conflicts } = await startCommandQueue({
   concurrency: 2,
   items: [
@@ -219,7 +220,7 @@ startCommandQueue(options: {
 - **A waiting item** has the status of a placeholder: `state: "starting"` and `queued: true`, with the queue's process in `pid`. Show it as "Queued". The queue sets `claimed: true` on it as it begins launching, and the runner's first status replaces the placeholder with neither field.
 - **Conflicts.** An id that already has a live attempt (say, a single download the user started by hand) is returned in `conflicts`, not queued, and the running one is untouched. If every item conflicts, nothing is spawned.
 - **Validation.** It rejects with `code: "validation"`, before spawning anything, for an empty list, a `concurrency` that is not an integer of at least 1, a duplicate or unsafe id, or an item `startCommand` would reject. An item's own `notifyOnFinish` and `statusDir` are ignored: use the queue's.
-- **Cancel one item.** `killDownload` on a waiting item cancels only that item (state `cancelled`) and never signals the queue; it returns `true`. If the queue has already begun launching the item, it waits for the runner's first status and stops the item as an ordinary download. Like any `killDownload`, it returns `false` when there is no status, when `ticket.pid` names a different attempt, when the process is already gone (the status is settled instead) or its identity cannot be proven (the status is settled to `cancelled` without a signal), and when no signal could be delivered.
+- **Cancel one item.** `killDownload` on a waiting item cancels only that item (state `cancelled`) and never signals the queue; it returns `true`. If the queue has already begun launching the item, it waits for the runner's first status and stops the item as an ordinary download. Like any `killDownload`, it returns `false` when there is no status, when `ticket.pid` names a different attempt, when the process is already gone (the status is settled instead) or its identity cannot be proven (the status is settled to `cancelled` without a signal), when a claimed item's runner has not written its own status within 5 seconds (or its status disappears or is replaced by another attempt's), when the item was already settled while its queue is still running, and when no signal could be delivered.
 - **If the queue process dies,** its waiting items reconcile to `failed` with code `interrupted`; items already running finish on their own.
 - **If an item cannot start** (a missing executable, say), that item fails, the next one starts and the queue still exits.
 

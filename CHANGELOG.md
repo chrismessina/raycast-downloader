@@ -21,11 +21,6 @@ README section "Queues".
 - **Notifications.** An item's own `notifyOnFinish` is ignored inside a queue; the queue's
   `notifyOnFinish` sends one summary when it exits.
 
-Consumer notice: an extension that commits a copy of the runner
-(`assets/raycast-downloader-runner.js`) must re-copy it with this upgrade, because the queue
-process is the runner bundle with a new payload kind.
-
-
 **Cancel works on Windows.** `killDownload` first stops a download with `taskkill /T` without
 `/F`, which only asks each process to close its window. The runner, curl and a command such as
 yt-dlp have no window, so Windows refused, `killDownload` returned `false` and the download kept
@@ -36,8 +31,9 @@ before either attempt.
 start with `windowsHide`, so none of them opens a console window.
 
 Consumer notice: an extension that commits a copy of the runner
-(`assets/raycast-downloader-runner.js`) must re-copy it with this upgrade to get the hidden
-windows for the command and curl. The Cancel fix is in `killDownload` and needs only the upgrade.
+(`assets/raycast-downloader-runner.js`) must re-copy it with this upgrade. The queue process is
+the runner bundle with a new payload kind, and the copy also gets the hidden windows for the
+command and curl. The Cancel fix is in `killDownload` and needs only the upgrade.
 
 ## 0.4.0
 
