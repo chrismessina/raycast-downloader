@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 **A command queue.** `startCommandQueue({ items, concurrency })` starts a list of commands as
 individual background downloads, at most `concurrency` at a time, from one detached queue process
