@@ -72,6 +72,22 @@ export function runQueue(payload: QueueRunnerPayload): void {
       return status.startedAtMs;
     });
 
+  /**
+   * Whether the claim still stands, asked under the lock right before the
+   * launch: `launchCommand` starts over a settled placeholder, so an item
+   * canceled since the claim has to be dropped here.
+   */
+  const stillClaimed = (id: string, startedAtMs: number): boolean =>
+    withStatusLock(id, statusDir, () => {
+      const status = readStatus(id, statusDir);
+      return (
+        isOwnPlaceholder(status) &&
+        status.claimed === true &&
+        status.startedAtMs === startedAtMs &&
+        !isTerminal(status.state)
+      );
+    });
+
   const markFailed = (id: string, error: unknown): void => {
     withStatusLock(id, statusDir, () => {
       const status = readStatus(id, statusDir);
@@ -140,6 +156,7 @@ export function runQueue(payload: QueueRunnerPayload): void {
         started.push(item.id);
         const { notifyOnFinish: _ignored, ...options } = item;
         try {
+          if (!stillClaimed(item.id, startedAtMs)) continue;
           await launchCommand(
             { ...options, statusDir },
             { runner: process.argv[1], replacing: { pid: process.pid, startedAtMs } },

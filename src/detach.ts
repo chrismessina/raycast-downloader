@@ -535,7 +535,10 @@ export interface KillOptions {
  * live process: macOS `kern.maxproc` is 16000, so a stale pid can belong to an
  * unrelated process, and killing its whole group would be a serious bug.
  *
- * Returns true when a signal was delivered.
+ * A command queue's waiting item is canceled without a signal: its status names
+ * the queue, not a runner of its own (see `cancelPlaceholder`).
+ *
+ * Returns true when a signal was delivered, or a waiting item was canceled.
  */
 export async function killDownload(
   ticket: { id: string; pid?: number },
@@ -543,11 +546,31 @@ export async function killDownload(
 ): Promise<boolean> {
   const { statusDir = defaultStatusDir(), graceMs = 2000 } = options;
 
-  const status = readStatus(ticket.id, statusDir);
+  let status = readStatus(ticket.id, statusDir);
   if (!status) return false;
   // An id is reusable for Retry. A ticket names one spawned process, not every
   // future status that happens to share its id.
   if (ticket.pid !== undefined && ticket.pid !== status.pid) return false;
+
+  if (isWaitingPlaceholder(status)) {
+    const outcome = await cancelPlaceholder(status, statusDir);
+    if (typeof outcome === "boolean") return outcome;
+    status = outcome;
+  }
+
+  // A placeholder settled before its runner existed still names the queue, which
+  // is serving other items: never signal it. No `commandPid` is what tells it
+  // apart, since only a runner records one. The terminal state alone does not
+  // mean the command ended: the unproven-identity branch below settles a status
+  // without stopping anything, and a later cancel has to get through.
+  if (
+    isCommandStatus(status) &&
+    isTerminal(status.state) &&
+    status.commandPid === undefined &&
+    isAlive(status)
+  ) {
+    return false;
+  }
 
   // Identity check, not merely liveness.
   if (!isAlive(status)) {
@@ -639,6 +662,50 @@ export async function killDownload(
   }
 
   return true;
+}
+
+/** How long a cancel waits for a claimed item's runner to write its own status. */
+const CLAIMED_WAIT_MS = 5000;
+
+/** True for a command queue's placeholder whose item has not ended. Its `pid` is the queue's: never signal it. */
+function isWaitingPlaceholder(status: DownloadStatus | null): status is CommandStatus {
+  return status !== null && isCommandStatus(status) && status.queued === true && !isTerminal(status.state);
+}
+
+/**
+ * Cancel an item whose status is still the command queue's placeholder.
+ *
+ * Unclaimed: settled here, under the lock the queue claims it under, so
+ * exactly one of the two wins. Claimed: the queue is already launching it, and
+ * the runner's first status would overwrite anything recorded now, so nothing
+ * is. Wait for that status instead, and return it for the ordinary kill.
+ *
+ * Returns the answer for `killDownload`, or the status that still needs killing.
+ */
+async function cancelPlaceholder(seen: CommandStatus, statusDir: string): Promise<boolean | DownloadStatus> {
+  const { id } = seen;
+  const canceled = withStatusLock(id, statusDir, () => {
+    const current = readStatus(id, statusDir);
+    // `seen` was read before the lock. Another attempt's placeholder is not ours to cancel.
+    if (!isWaitingPlaceholder(current) || current.claimed === true || !sameOwner(current, seen)) return false;
+    const { queued: _queued, ...rest } = current;
+    writeStatus({ ...rest, state: "cancelled", finishedAt: Date.now() }, statusDir); // us-english-ok: API state
+    return true;
+  });
+  if (canceled) return true;
+
+  const deadline = Date.now() + CLAIMED_WAIT_MS;
+  for (;;) {
+    const current = readStatus(id, statusDir);
+    if (!current) return false;
+    if (!isWaitingPlaceholder(current)) return current;
+    if (!sameOwner(current, seen) || Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+function sameOwner(a: DownloadStatus, b: DownloadStatus): boolean {
+  return a.pid === b.pid && a.startedAtMs === b.startedAtMs;
 }
 
 /**

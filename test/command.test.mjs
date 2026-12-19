@@ -767,3 +767,52 @@ test("a command that keeps old mtimes still counts as activity for the stall wat
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/** Runs `fn` with `ps` off the PATH, so no process's start time can be read. */
+async function withoutPs(fn) {
+  const { PATH } = process.env;
+  process.env.PATH = "/nonexistent";
+  try {
+    return await fn();
+  } finally {
+    process.env.PATH = PATH;
+  }
+}
+
+// With `ps` out, a cancel is recorded but nothing is signaled, so the status
+// says the work ended while it still runs. The next cancel has to stop it:
+// until it does, `startCommand` refuses the id.
+for (const [during, psOutAtLaunch, runnerDies] of [
+  ["the cancel", false, false],
+  ["the launch and the cancel", true, false],
+  ["the cancel, and the runner then dies", false, true],
+]) {
+  test(`a second cancel stops a command the first could not: ps out during ${during}`, async () => {
+    const dir = tempDir();
+    let commandPid;
+    try {
+      const options = fake(dir, "app_", { hangMs: 20_000 }, { id: "unsignaled" });
+      const start = () => startCommand(options);
+      const ticket = await (psOutAtLaunch ? withoutPs(start) : start());
+      assert.ok(await until(() => readStatus("unsignaled", dir)?.commandPid !== undefined), "the command never started");
+      commandPid = readStatus("unsignaled", dir).commandPid;
+
+      assert.equal(await withoutPs(() => killDownload({ id: "unsignaled" }, { statusDir: dir })), false);
+      assert.equal(readStatus("unsignaled", dir).state, CANCELED);
+      assert.ok(pidAlive(commandPid), "the first cancel was expected to signal nothing");
+
+      if (runnerDies) {
+        process.kill(ticket.pid, "SIGKILL");
+        assert.ok(await until(() => !pidAlive(ticket.pid)), "the runner did not die");
+        assert.ok(pidAlive(commandPid), "the command outlives its runner");
+      }
+
+      // With its runner dead, the command is stopped as an orphan: no group signal, so `false`.
+      assert.equal(await killDownload({ id: "unsignaled" }, { statusDir: dir }), !runnerDies);
+      assert.ok(await until(() => !pidAlive(commandPid), 3000), "the second cancel left the command running");
+    } finally {
+      if (commandPid !== undefined && pidAlive(commandPid)) process.kill(commandPid, "SIGKILL");
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
