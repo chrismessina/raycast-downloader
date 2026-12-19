@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -871,3 +871,37 @@ test("a command that never started deletes nothing", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+for (const [caller, settle] of [
+  ["reconcile", (dir) => reconcile(readStatus("no-boot", dir), dir)],
+  ["killDownload", (dir) => killDownload({ id: "no-boot" }, { statusDir: dir })],
+]) {
+  test(`${caller} deletes nothing for a runner that never booted`, async () => {
+    // Nothing ran: the status is the launcher's fallback seed, with no
+    // `commandPid`, and a matching file belongs to an earlier download.
+    const dir = tempDir();
+    try {
+      const earlier = join(dir, "app_earlier.ipa");
+      writeFileSync(earlier, "a finished download from before");
+      const broken = join(dir, "broken-runner.cjs");
+      writeFileSync(broken, "process.exit(1);\n");
+      const cleanupOnFailure = [{ dir, namePrefix: "app_", suffixes: [".ipa"] }];
+      // In a fresh process: this one has already cached the real runner's path.
+      const started = spawnSync(process.execPath, [startAndExit, JSON.stringify(fake(dir, "app_", {}, { id: "no-boot", cleanupOnFailure }))], {
+        env: { ...process.env, RAYCAST_DOWNLOADER_RUNNER: broken },
+      });
+      assert.equal(started.status, 0, String(started.stderr));
+      const ticket = JSON.parse(String(started.stdout));
+      const seed = readStatus("no-boot", dir);
+      assert.equal(seed.state, "starting");
+      assert.equal(seed.commandPid, undefined);
+      assert.ok(await until(() => !pidAlive(ticket.pid)), "the broken runner is still running");
+
+      await settle(dir);
+      assert.equal(readStatus("no-boot", dir).state, caller === "reconcile" ? "failed" : CANCELED);
+      assert.ok(existsSync(earlier), `${caller} deleted an earlier download`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}

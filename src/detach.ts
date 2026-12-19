@@ -720,6 +720,11 @@ function sameOwner(a: DownloadStatus, b: DownloadStatus): boolean {
  * status already terminal was settled by its runner, which ran the cleanup, or
  * completed, where the files are the result. Only once the whole process group
  * is gone: a command still running recreates whatever is deleted under it.
+ * And only with a recorded `commandPid`, the evidence that this attempt started
+ * its command. Without it (a runner that never booted, leaving the launcher's
+ * seed), a matching file is not this attempt's and may be an earlier finished
+ * download. The cost: a runner that dies between spawning its command and
+ * recording the pid leaves that command's partial files behind.
  */
 function releaseAbandoned(status: DownloadStatus, settling: boolean): void {
   if (!isCommandStatus(status)) {
@@ -727,7 +732,7 @@ function releaseAbandoned(status: DownloadStatus, settling: boolean): void {
     return;
   }
   stopOrphanedCommand(status);
-  if (settling && !groupAlive(status.pid)) removeMatches(status.cleanupOnFailure);
+  if (settling && status.commandPid !== undefined && !groupAlive(status.pid)) removeMatches(status.cleanupOnFailure);
 }
 
 /**

@@ -30,10 +30,11 @@ before either attempt.
 **No console windows on Windows.** The command `startCommand` runs, curl, and `taskkill` itself now
 start with `windowsHide`, so none of them opens a console window.
 
-**A command that cannot start deletes nothing.** When `startCommand`'s executable was missing or
-could not be run, the failed start still deleted the files matching `cleanupOnFailure`, such as
-a finished file from an earlier download. It now leaves them alone. A command that did start is
-cleaned up as before.
+**A command that never started deletes nothing.** When `startCommand`'s executable was missing or
+could not be run, or its helper process never booted, the failed start (or a later `reconcile` or
+`killDownload`) still deleted the files matching `cleanupOnFailure`, such as a finished file from an
+earlier download. It now leaves them alone. A command that did start is cleaned up as before,
+except when its helper dies before recording the command's pid: its partial files then stay.
 
 Consumer notice: an extension that commits a copy of the runner
 (`assets/raycast-downloader-runner.js`) must re-copy it with this upgrade. The queue process is
