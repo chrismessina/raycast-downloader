@@ -880,13 +880,13 @@ function reconcileLocked(status: DownloadStatus, statusDir?: string): DownloadSt
  * — the command may have died halfway through writing it.
  */
 function reconcileCommand(attempt: CommandStatus, statusDir?: string): CommandStatus {
-  // Settled here, so the cleanup is this call's to run, and it runs before the
-  // terminal write that frees the id for a retry.
-  releaseAbandoned(attempt, true);
   // A placeholder names the queue, and only a dead queue gets here: the item
   // never started, so it was interrupted rather than failing to start. A claimed
   // one is not settled while the queue lives (`isAlive` above returns first),
   // since the queue's re-check is not atomic with the runner's first write.
+  // No cleanup, as when a cancel or the queue settles one: nothing ran, so a
+  // file matching `cleanupOnFailure` is not this item's, and may be a finished
+  // output from an earlier download.
   if (attempt.queued === true) {
     const { queued: _queued, claimed: _claimed, ...rest } = attempt;
     const interrupted: CommandStatus = {
@@ -902,6 +902,9 @@ function reconcileCommand(attempt: CommandStatus, statusDir?: string): CommandSt
     }
     return interrupted;
   }
+  // Settled here, so the cleanup is this call's to run, and it runs before the
+  // terminal write that frees the id for a retry.
+  releaseAbandoned(attempt, true);
   // ytdlp's `bytesDownloaded` is per item (0 again at every `B`, and for an
   // item already on disk), so an output path, an item index or finalizing is
   // activity too. Only the ytdlp kind sets those.

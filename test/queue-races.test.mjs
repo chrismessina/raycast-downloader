@@ -8,7 +8,7 @@
  * queue itself and reconcile what it leaves behind.
  */
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -392,6 +392,34 @@ test("reconcile leaves a claimed item alone until its queue dies", { skip: noSig
       }
     }
     assert.equal(existsSync(outputOf(dir, "p2")), false, "p2's command ran");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("killing the queue leaves a waiting item's matching files alone", { skip: noSigkill }, async () => {
+  // A never-started item ran nothing, so nothing under its prefix is its own
+  // partial: an earlier download's finished output there must survive.
+  const dir = tempDir();
+  try {
+    const ids = ["f1", "f2"];
+    const items = ids.map((id) => {
+      const it = item(dir, id, { hangMs: 3000 });
+      return { ...it, cleanupOnFailure: [{ dir, namePrefix: `${id}_`, suffixes: [".ipa.tmp", ".ipa"] }] };
+    });
+    const earlier = join(dir, "f2_earlier.ipa");
+    writeFileSync(earlier, "a finished download from before");
+    await startCommandQueue({ items, concurrency: 1, statusDir: dir });
+    const queuePid = queuePidOf(ids, dir);
+    assert.ok(await until(() => readStatus("f1", dir)?.queued !== true), "f1 never started");
+
+    process.kill(queuePid, "SIGKILL");
+    assert.ok(await until(() => !pidAlive(queuePid), 3000), "the queue survived SIGKILL");
+
+    const f2 = reconcile(readStatus("f2", dir), dir);
+    assert.deepEqual(f2.error, INTERRUPTED, JSON.stringify(f2));
+    assert.ok(existsSync(earlier), "reconcile deleted a file the never-started item did not write");
+    await settled("f1", dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
