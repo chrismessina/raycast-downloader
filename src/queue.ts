@@ -14,25 +14,19 @@
 
 import { spawn } from "node:child_process";
 
-import { validateCommand, type StartCommandOptions } from "./command";
+import { commandStatusSeed, hasLiveAttempt, validateCommand, type StartCommandOptions } from "./command";
 import { existingRunner } from "./detach";
 import { DownloadError } from "./errors";
 import type { NotifyOption } from "./notify";
 import type { QueueRunnerPayload } from "./queue-runner";
 import {
   assertSafeId,
-  commandAlive,
-  commandLogPaths,
-  isAlive,
-  isCommandStatus,
-  isTerminal,
   processStartTimeMs,
   readStatus,
   statusDir as defaultStatusDir,
   writeStatus,
   type CommandStatus,
   type DownloadState,
-  type DownloadStatus,
 } from "./status";
 
 export interface StartCommandQueueOptions {
@@ -117,28 +111,10 @@ export async function startCommandQueue(
   // Placeholders BEFORE the payload: the queue blocks reading stdin, so it
   // cannot claim an item whose placeholder does not exist yet.
   const queueStartedAtMs = processStartTimeMs(pid) ?? Date.now();
-  const placeholder = (item: StartCommandOptions & { id: string }, state: DownloadState): CommandStatus => {
-    const now = Date.now();
-    const [stdoutPath, stderrPath] = commandLogPaths(item.id, statusDir);
-    return {
-      schema: 2,
-      transport: "command",
-      id: item.id,
-      pid,
-      startedAtMs: queueStartedAtMs,
-      state,
-      queued: true,
-      filename: item.filename ?? item.argv[0].split(/[/\\]/).pop() ?? item.argv[0],
-      bytesDownloaded: 0,
-      totalBytes: item.progress?.kind === "watchFiles" ? item.progress.expectedBytes : undefined,
-      startedAt: now,
-      heartbeatAt: now,
-      stdoutPath,
-      stderrPath,
-      cleanupOnFailure: item.cleanupOnFailure,
-      meta: item.meta,
-    };
-  };
+  const placeholder = (item: StartCommandOptions & { id: string }, state: DownloadState): CommandStatus => ({
+    ...commandStatusSeed({ ...item, statusDir }, { pid, startedAtMs: queueStartedAtMs }, state),
+    queued: true,
+  });
   for (const item of started) writeStatus(placeholder(item, "starting"), statusDir);
 
   const payload: QueueRunnerPayload = {
@@ -175,11 +151,4 @@ export async function startCommandQueue(
   }
 
   return result;
-}
-
-/** The two checks `startCommand` makes before admitting an id (`assertNoLiveAttempt`). */
-function hasLiveAttempt(live: DownloadStatus | null): boolean {
-  if (live === null) return false;
-  if (!isTerminal(live.state) && isAlive(live)) return true;
-  return isCommandStatus(live) && commandAlive(live);
 }

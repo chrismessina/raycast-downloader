@@ -148,8 +148,21 @@ export async function startCommand(options: StartCommandOptions): Promise<Downlo
   return launchCommand({ ...options, id, statusDir }, { runner: existingRunner() });
 }
 
+/**
+ * True while an attempt under this status is alive, or its command is: the
+ * two conditions under which `startCommand` refuses the id.
+ *
+ * @internal Shared with the command queue.
+ */
+export function hasLiveAttempt(live: DownloadStatus | null): boolean {
+  if (live === null) return false;
+  if (!isTerminal(live.state) && isAlive(live)) return true;
+  return isCommandStatus(live) && commandAlive(live);
+}
+
 /** Throws `conflict` while an attempt under `id` is alive, or its command is. */
 function assertNoLiveAttempt(live: DownloadStatus | null, id: string): void {
+  if (!hasLiveAttempt(live)) return;
   if (live && !isTerminal(live.state) && isAlive(live)) {
     throw new DownloadError(
       "conflict",
@@ -211,7 +224,7 @@ export async function launchCommand(
     if (!isOwnPlaceholder) assertNoLiveAttempt(current, id);
   }
 
-  const filename = options.filename ?? argv[0].split(/[/\\]/).pop() ?? argv[0];
+  const filename = commandFilename(options);
   const { runner } = launch;
   const [stdoutPath, stderrPath] = commandLogPaths(id, statusDir);
 
@@ -239,29 +252,55 @@ export async function launchCommand(
     forPid: number,
     state: DownloadState,
     extra: Pick<CommandStatus, "finishedAt" | "error"> = {},
-  ): CommandStatus => {
-    const now = Date.now();
-    return {
-      schema: 2,
-      transport: "command",
-      id,
-      pid: forPid,
-      startedAtMs: processStartTimeMs(forPid) ?? now,
+  ): CommandStatus => ({
+    ...commandStatusSeed(
+      { ...options, statusDir },
+      { pid: forPid, startedAtMs: processStartTimeMs(forPid) ?? Date.now() },
       state,
-      filename,
-      bytesDownloaded: 0,
-      totalBytes: progress?.kind === "watchFiles" ? progress.expectedBytes : undefined,
-      startedAt: now,
-      heartbeatAt: now,
-      stdoutPath,
-      stderrPath,
-      cleanupOnFailure,
-      meta,
-      ...extra,
-    };
-  };
+    ),
+    ...extra,
+  });
 
   return launchRunner({ id, statusDir, runner, payload: JSON.stringify(payload), statusFor });
+}
+
+/** The display name: `filename`, or the executable's base name. */
+function commandFilename(options: StartCommandOptions): string {
+  return options.filename ?? options.argv[0].split(/[/\\]/).pop() ?? options.argv[0];
+}
+
+/**
+ * The initial `CommandStatus` for a command: what `launchCommand` seeds on the
+ * runner's behalf, and what the command queue writes as an item's placeholder
+ * (adding `queued: true`, with the queue's identity in `owner`).
+ *
+ * @internal Shared with the command queue.
+ */
+export function commandStatusSeed(
+  options: StartCommandOptions & { id: string; statusDir: string },
+  owner: { pid: number; startedAtMs: number },
+  state: DownloadState,
+): CommandStatus {
+  const { id, progress, cleanupOnFailure, meta, statusDir } = options;
+  const [stdoutPath, stderrPath] = commandLogPaths(id, statusDir);
+  const now = Date.now();
+  return {
+    schema: 2,
+    transport: "command",
+    id,
+    pid: owner.pid,
+    startedAtMs: owner.startedAtMs,
+    state,
+    filename: commandFilename(options),
+    bytesDownloaded: 0,
+    totalBytes: progress?.kind === "watchFiles" ? progress.expectedBytes : undefined,
+    startedAt: now,
+    heartbeatAt: now,
+    stdoutPath,
+    stderrPath,
+    cleanupOnFailure,
+    meta,
+  };
 }
 
 const YTDLP_REJECTED = new Set([
