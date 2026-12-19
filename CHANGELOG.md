@@ -19,7 +19,7 @@ README section "Queues".
   If the queue process is killed, its waiting items reconcile to `failed` with code `interrupted`;
   items already running finish on their own.
 - **Notifications.** An item's own `notifyOnFinish` is ignored inside a queue; the queue's
-  `notifyOnFinish` sends one summary when it exits.
+  `notifyOnFinish` sends one summary when it exits, or none if every item was canceled.
 
 **Cancel works on Windows.** `killDownload` first stops a download with `taskkill /T` without
 `/F`, which only asks each process to close its window. The runner, curl and a command such as
@@ -30,10 +30,15 @@ before either attempt.
 **No console windows on Windows.** The command `startCommand` runs, curl, and `taskkill` itself now
 start with `windowsHide`, so none of them opens a console window.
 
+**A command that cannot start deletes nothing.** When `startCommand`'s executable was missing or
+could not be run, the failed start still deleted the files matching `cleanupOnFailure`, such as
+a finished file from an earlier download. It now leaves them alone. A command that did start is
+cleaned up as before.
+
 Consumer notice: an extension that commits a copy of the runner
 (`assets/raycast-downloader-runner.js`) must re-copy it with this upgrade. The queue process is
 the runner bundle with a new payload kind, and the copy also gets the hidden windows for the
-command and curl. The Cancel fix is in `killDownload` and needs only the upgrade.
+command and curl, and the cleanup fix. The Cancel fix is in `killDownload` and needs only the upgrade.
 
 ## 0.4.0
 
