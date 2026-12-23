@@ -190,6 +190,21 @@ test("leftover-streams-merged: streams already on disk but merged into a new fil
   assert.deepEqual(snap.outputPaths, ["/tmp/x/v.webm"]);
 });
 
+test("a skipped item does not make the next one, which failed before its B, a skip", () => {
+  const parse = createYtdlpParser();
+  const lines = [
+    'RDL1 B {"format_id": "mp4"}',
+    'RDL1 P {"status": "finished", "total_bytes": 10} {"format_id": "mp4"}',
+    "RDL1 Q {}",
+    'RDL1 M "/tmp/x/a.mp4"',
+    "RDL1 E {}",
+    // The second item's folder could not be created: yt-dlp prints an error and only its E.
+    "RDL1 E {}",
+  ];
+  const ends = lines.flatMap((line) => parse(line).events).filter((e) => e.type === "item-end");
+  assert.deepEqual(ends.map((e) => e.skipped), [true, false]);
+});
+
 test("clip: one finished P and no downloading line, not skipped", () => {
   const { events, destinations } = parseFixture("clip");
   const path = "/tmp/x/Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film [aqz-KE-bpKQ].mp4";

@@ -5,6 +5,7 @@
 **A single file already on disk is counted as skipped.** With `progress: { kind: "ytdlp" }`, a video
 yt-dlp found already downloaded as one file (not merged from separate streams) was not counted in
 `itemsSkipped`, so it looked like a completed download. It now counts, as a merged file already did.
+An item that fails before its download starts is no longer counted when the item before it was skipped.
 
 Consumer notice: an extension that commits a copy of the runner
 (`assets/raycast-downloader-runner.js`) must re-copy it with this upgrade.

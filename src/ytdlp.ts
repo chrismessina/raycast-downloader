@@ -80,9 +80,9 @@ const none = (): YtdlpLineResult => ({ events: [] });
 
 /**
  * One parser per run. Its state resets at `B`: the item's format id, whether a `P` line showed
- * progress and whether a `Q` line has been seen. An `E` is an already-on-disk (skipped) item only
- * when it saw a `Q` and no progress since the item's `B`; a failed download ends with neither and
- * is not skipped.
+ * progress and whether a `Q` line has been seen (cleared at `E` too). An `E` is an already-on-disk
+ * (skipped) item only when it saw a `Q` and no progress since the item's `B`; a failed download
+ * ends with neither and is not skipped.
  *
  * For a file already on disk yt-dlp may still print one `P`: `finished`, without
  * `downloaded_bytes`. It is not progress when it names the whole item. When it names one stream of
@@ -150,8 +150,13 @@ export function createYtdlpParser(): (line: string) => YtdlpLineResult {
         const path = str(parseJson(body));
         return path === undefined ? none() : { events: [{ type: "item-output", path }] };
       }
-      case "E":
-        return isObject(parseJson(body)) ? { events: [{ type: "item-end", skipped: sawPost && !sawProgress }] } : none();
+      case "E": {
+        if (!isObject(parseJson(body))) return none();
+        const skipped = sawPost && !sawProgress;
+        // An item that fails before its `B` prints only an `E`, so this item's `Q` must not outlive it.
+        sawPost = false;
+        return { events: [{ type: "item-end", skipped }] };
+      }
       default:
         return none();
     }
