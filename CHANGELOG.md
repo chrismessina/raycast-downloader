@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+**A single file already on disk is counted as skipped.** With `progress: { kind: "ytdlp" }`, a video
+yt-dlp found already downloaded as one file (not merged from separate streams) was not counted in
+`itemsSkipped`, so it looked like a completed download. It now counts, as a merged file already did.
+
+Consumer notice: an extension that commits a copy of the runner
+(`assets/raycast-downloader-runner.js`) must re-copy it with this upgrade.
+
 ## 0.5.0
 
 **A command queue.** `startCommandQueue({ items, concurrency })` starts a list of commands as

@@ -79,13 +79,20 @@ function parseTwoObjects(text: string): [JsonObject, JsonObject] | undefined {
 const none = (): YtdlpLineResult => ({ events: [] });
 
 /**
- * One parser per run. Stateful in two bits, both reset at `B`: whether a `P` line and whether a
- * `Q` line has been seen. An `E` is an already-on-disk (skipped) item only when it saw a `Q` and no
- * `P` since the item's `B`; a failed download ends with neither and is not skipped.
+ * One parser per run. Its state resets at `B`: the item's format id, whether a `P` line showed
+ * progress and whether a `Q` line has been seen. An `E` is an already-on-disk (skipped) item only
+ * when it saw a `Q` and no progress since the item's `B`; a failed download ends with neither and
+ * is not skipped.
+ *
+ * For a file already on disk yt-dlp may still print one `P`: `finished`, without
+ * `downloaded_bytes`. It is not progress when it names the whole item. When it names one stream of
+ * a merged item (`278` of `278+251`), only that leftover stream was on disk and the merge still
+ * makes a new file, so the item is not skipped.
  */
 export function createYtdlpParser(): (line: string) => YtdlpLineResult {
   let sawProgress = false;
   let sawPost = false;
+  let itemFormat: string | undefined;
 
   return (line: string): YtdlpLineResult => {
     if (line.startsWith(DESTINATION_PREFIX)) {
@@ -104,6 +111,7 @@ export function createYtdlpParser(): (line: string) => YtdlpLineResult {
         if (!isObject(obj)) return none();
         sawProgress = false;
         sawPost = false;
+        itemFormat = str(obj.format_id);
         return {
           events: [
             {
@@ -119,9 +127,11 @@ export function createYtdlpParser(): (line: string) => YtdlpLineResult {
         const pair = parseTwoObjects(body);
         if (!pair) return none();
         const [progress, info] = pair;
-        sawProgress = true;
         const stream = str(info.format_id);
         const downloaded = num(progress.downloaded_bytes);
+        const alreadyOnDisk =
+          progress.status === "finished" && downloaded === undefined && stream !== undefined && stream === itemFormat;
+        if (!alreadyOnDisk) sawProgress = true;
         if (stream === undefined || downloaded === undefined) return none();
         const total = num(progress.total_bytes) ?? num(progress.total_bytes_estimate);
         if (progress.status === "downloading") {

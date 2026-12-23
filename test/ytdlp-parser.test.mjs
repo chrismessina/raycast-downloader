@@ -154,6 +154,42 @@ test("already-on-disk: Q with no P lines, so skipped is true", () => {
   assert.equal(snap.finalizing, false);
 });
 
+test("single-file-already-on-disk: a finished P with no byte count is still a skip", () => {
+  const { events, destinations } = parseFixture("single-file-already-on-disk");
+  assert.deepEqual(events, [
+    { type: "item-start", index: undefined, count: undefined, approxTotal: undefined },
+    { type: "post-start" },
+    { type: "item-output", path: "/tmp/x/Fake (AbCdEfGhIjK).mp4" },
+    { type: "item-end", skipped: true },
+  ]);
+  assert.deepEqual(destinations, []);
+  const snap = snapshotOf(events);
+  assert.equal(snap.bytesDownloaded, 0);
+  assert.equal(snap.itemsSkipped, 1);
+  assert.deepEqual(snap.outputPaths, ["/tmp/x/Fake (AbCdEfGhIjK).mp4"]);
+});
+
+test("a downloading P with no byte count still counts as a download, not a skip", () => {
+  const parse = createYtdlpParser();
+  const lines = [
+    'RDL1 B {"format_id": "a"}',
+    'RDL1 P {"status": "downloading"} {"format_id": "a"}',
+    'RDL1 P {"status": "finished", "total_bytes": 10} {"format_id": "a"}',
+    "RDL1 Q {}",
+    "RDL1 E {}",
+  ];
+  const events = lines.flatMap((line) => parse(line).events);
+  assert.deepEqual(events.at(-1), { type: "item-end", skipped: false });
+});
+
+test("leftover-streams-merged: streams already on disk but merged into a new file are not a skip", () => {
+  const { events } = parseFixture("leftover-streams-merged");
+  assert.deepEqual(events.at(-1), { type: "item-end", skipped: false });
+  const snap = snapshotOf(events);
+  assert.equal(snap.itemsSkipped, 0);
+  assert.deepEqual(snap.outputPaths, ["/tmp/x/v.webm"]);
+});
+
 test("clip: one finished P and no downloading line, not skipped", () => {
   const { events, destinations } = parseFixture("clip");
   const path = "/tmp/x/Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film [aqz-KE-bpKQ].mp4";

@@ -1,0 +1,8 @@
+[info] AbCdEfGhIjK: Downloading 1 format(s): 123v-2
+RDL1 B {"format_id": "123v-2"}
+[download] ./Fake (AbCdEfGhIjK).mp4 has already been downloaded
+RDL1 P {"status": "finished", "total_bytes": 6252711} {"format_id": "123v-2"}
+RDL1 Q {}
+[VideoRemuxer] Not remuxing media file "./Fake (AbCdEfGhIjK).mp4"; already is in target format mp4
+RDL1 M "/tmp/x/Fake (AbCdEfGhIjK).mp4"
+RDL1 E {}

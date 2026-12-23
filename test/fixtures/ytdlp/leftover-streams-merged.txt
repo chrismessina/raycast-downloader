@@ -1,0 +1,10 @@
+[info] jNQXAC9IVRw: Downloading 1 format(s): 278+251
+RDL1 B {"format_id": "278+251", "filesize_approx": 437474, "requested_formats.:.format_id": ["278", "251"]}
+[download] /tmp/x/v.f278.webm has already been downloaded
+RDL1 P {"status": "finished", "total_bytes": 185292} {"format_id": "278"}
+[download] /tmp/x/v.f251.webm has already been downloaded
+RDL1 P {"status": "finished", "total_bytes": 252182} {"format_id": "251"}
+RDL1 Q {}
+[Merger] Merging formats into "/tmp/x/v.webm"
+RDL1 M "/tmp/x/v.webm"
+RDL1 E {}
