@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.1
 
 **A single file already on disk is counted as skipped.** With `progress: { kind: "ytdlp" }`, a video
 yt-dlp found already downloaded as one file (not merged from separate streams) was not counted in
