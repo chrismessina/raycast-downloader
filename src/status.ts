@@ -141,7 +141,8 @@ export interface CommandStatus extends StatusBase {
   /**
    * `progress.kind: "ytdlp"` only: items that reached post-processing without downloading
    * anything (already on disk), including one whose later post-processing then fails. An item
-   * whose download failed is not counted, nor one merged into a new file from leftover streams.
+   * whose download failed is not counted, nor one merged into a new file from leftover streams. A
+   * video requested in several formats counts only when all of them were on disk.
    */
   itemsSkipped?: number;
   partPath?: never;

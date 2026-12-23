@@ -205,6 +205,29 @@ test("a skipped item does not make the next one, which failed before its B, a sk
   assert.deepEqual(ends.map((e) => e.skipped), [true, false]);
 });
 
+test("several formats of one video end with one E: a skip only when every format was on disk", () => {
+  // Shapes captured from yt-dlp 2026.12.12 with `-f 278,251`.
+  const onDisk = (f) => [
+    `RDL1 B {"format_id": "${f}"}`,
+    `RDL1 P {"status": "finished", "total_bytes": 10} {"format_id": "${f}"}`,
+    "RDL1 Q {}",
+  ];
+  const fetched = (f) => [
+    `RDL1 B {"format_id": "${f}"}`,
+    `RDL1 P {"status": "finished", "downloaded_bytes": 10, "total_bytes": 10} {"format_id": "${f}"}`,
+    "RDL1 Q {}",
+  ];
+  const failed = (f) => [`RDL1 B {"format_id": "${f}"}`];
+  const parse = createYtdlpParser();
+  const skipped = (...lines) => [...lines.flat(), "RDL1 E {}"].flatMap((l) => parse(l).events).at(-1).skipped;
+  assert.equal(skipped(onDisk("278"), onDisk("251")), true, "both on disk");
+  assert.equal(skipped(onDisk("278"), fetched("251")), false, "second downloaded");
+  assert.equal(skipped(fetched("278"), onDisk("251")), false, "first downloaded");
+  assert.equal(skipped(failed("278"), onDisk("251")), false, "first failed");
+  assert.equal(skipped(onDisk("278"), failed("251")), false, "second failed");
+  assert.equal(skipped(onDisk("278")), true, "nothing carries over to the next video");
+});
+
 test("clip: one finished P and no downloading line, not skipped", () => {
   const { events, destinations } = parseFixture("clip");
   const path = "/tmp/x/Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film [aqz-KE-bpKQ].mp4";
